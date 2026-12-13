@@ -132,7 +132,7 @@ public class ModInstaller {
                 return downloadedCount;
             } catch (Exception e) {
                 ModHubClient.LOGGER.error("Failed to install {}", entry.getTitle(), e);
-                statusMessage = "Install failed (" + entry.getTitle() + "): " + safeMessage(e);
+                statusMessage = safeMessage(e);
                 return 0;
             } finally {
                 activeInstallKeys.remove(key);
@@ -239,7 +239,7 @@ public class ModInstaller {
 
         int count = 0;
         if (!installedModsManager.isFileNamePresent(file.fileName)) {
-            downloadJarWithProgress(file.downloadUrl, file.fileName, null);
+            downloadJarWithProgress(file.downloadUrl, file.fileName, CurseForgeApi.downloadHeaders(apiKey));
             ModHubClient.incrementPendingChanges();
             installedModsManager.scanMods();
             count++;
@@ -275,8 +275,8 @@ public class ModInstaller {
     private static String safeMessage(Exception e) {
         String msg = e.getMessage();
         if (msg == null || msg.trim().isEmpty()) {
-            return e.getClass().getSimpleName();
+            return "Install failed: " + e.getClass().getSimpleName();
         }
-        return msg.length() > 90 ? msg.substring(0, 90) + "..." : msg;
+        return msg.length() > 140 ? msg.substring(0, 140) + "..." : msg;
     }
 }

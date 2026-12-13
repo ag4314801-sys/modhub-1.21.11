@@ -59,19 +59,28 @@ public class ModHubConfig {
     }
 
     public boolean hasCurseForgeApiKey() {
-        return curseForgeApiKey != null && !curseForgeApiKey.trim().isEmpty();
+        return !getTrimmedCurseForgeApiKey().isEmpty();
     }
 
     public String getTrimmedCurseForgeApiKey() {
-        return curseForgeApiKey == null ? "" : curseForgeApiKey.trim();
+        return sanitizeApiKey(curseForgeApiKey);
+    }
+
+    public static String sanitizeApiKey(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String cleaned = raw.replace("\r", "").replace("\n", "").trim();
+        while (cleaned.length() >= 2 &&
+                ((cleaned.startsWith("\"") && cleaned.endsWith("\""))
+                        || (cleaned.startsWith("'") && cleaned.endsWith("'")))) {
+            cleaned = cleaned.substring(1, cleaned.length() - 1).trim();
+        }
+        return cleaned;
     }
 
     private void sanitize() {
-        if (curseForgeApiKey == null) {
-            curseForgeApiKey = "";
-        } else {
-            curseForgeApiKey = curseForgeApiKey.trim();
-        }
+        curseForgeApiKey = sanitizeApiKey(curseForgeApiKey);
         if (maxResultsPerSource < 5) {
             maxResultsPerSource = 5;
         } else if (maxResultsPerSource > 50) {

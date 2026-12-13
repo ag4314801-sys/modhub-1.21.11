@@ -2,7 +2,6 @@ package com.modhub.api;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
-import com.modhub.ModHubClient;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -22,8 +21,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.Map;
 
 public final class HttpClientUtil {
-    public static final String USER_AGENT =
-            "ModHub/" + ModHubClient.MOD_VERSION + " (Minecraft 1.21.11 Fabric; client-side)";
+    public static final String USER_AGENT = "ModHub-Fabric/1.21.11 (Mozilla/5.0)";
 
     private static final int CONNECT_TIMEOUT_MS = 10000;
     private static final int READ_TIMEOUT_MS = 20000;
@@ -49,8 +47,13 @@ public final class HttpClientUtil {
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300) {
                 String errorBody = readStreamQuietly(conn.getErrorStream());
-                throw new IOException("HTTP " + status + " for " + urlString +
-                        (errorBody.isEmpty() ? "" : ": " + truncate(errorBody, 180)));
+                if ((status == 401 || status == 403) && isCurseForgeUrl(urlString)) {
+                    throw new IOException("CurseForge " + status
+                            + ": Check API key in Settings or regenerate key at console.curseforge.com"
+                            + (errorBody.isEmpty() ? "" : " (" + truncate(errorBody, 100) + ")"));
+                }
+                throw new IOException("HTTP " + status + " for " + urlString
+                        + (errorBody.isEmpty() ? "" : ": " + truncate(errorBody, 180)));
             }
             try (InputStream is = conn.getInputStream();
                  InputStreamReader isr = new InputStreamReader(is, StandardCharsets.UTF_8);
@@ -108,7 +111,14 @@ public final class HttpClientUtil {
         try {
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300) {
-                throw new IOException("Download failed with HTTP " + status + " from " + urlString);
+                String errorBody = readStreamQuietly(conn.getErrorStream());
+                if ((status == 401 || status == 403) && isCurseForgeUrl(urlString)) {
+                    throw new IOException("CurseForge " + status
+                            + ": Check API key in Settings or regenerate key at console.curseforge.com"
+                            + (errorBody.isEmpty() ? "" : " (" + truncate(errorBody, 100) + ")"));
+                }
+                throw new IOException("Download failed with HTTP " + status + " from " + urlString
+                        + (errorBody.isEmpty() ? "" : ": " + truncate(errorBody, 140)));
             }
 
             long totalBytes = conn.getContentLengthLong();
@@ -160,7 +170,9 @@ public final class HttpClientUtil {
 
             if (extraHeaders != null) {
                 for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
-                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        conn.setRequestProperty(entry.getKey(), entry.getValue());
+                    }
                 }
             }
 
@@ -182,6 +194,14 @@ public final class HttpClientUtil {
             return conn;
         }
         throw new IOException("Too many redirects for " + urlString);
+    }
+
+    private static boolean isCurseForgeUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        String lower = url.toLowerCase();
+        return lower.contains("curseforge.com") || lower.contains("forgecdn.net");
     }
 
     private static String readStreamQuietly(InputStream stream) {

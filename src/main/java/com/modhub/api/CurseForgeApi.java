@@ -3,6 +3,7 @@ package com.modhub.api;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.modhub.config.ModHubConfig;
 import com.modhub.model.ModCategory;
 import com.modhub.model.ModEntry;
 import com.modhub.model.ModSource;
@@ -47,7 +48,8 @@ public final class CurseForgeApi {
             int limit,
             String apiKey
     ) throws IOException {
-        if (apiKey == null || apiKey.trim().isEmpty()) {
+        String cleanKey = ModHubConfig.sanitizeApiKey(apiKey);
+        if (cleanKey.isEmpty()) {
             return Collections.emptyList();
         }
 
@@ -67,7 +69,7 @@ public final class CurseForgeApi {
             url.append("&searchFilter=").append(HttpClientUtil.urlEncode(query.trim()));
         }
 
-        JsonElement root = HttpClientUtil.getJson(url.toString(), authHeaders(apiKey));
+        JsonElement root = HttpClientUtil.getJson(url.toString(), authHeaders(cleanKey));
         if (root == null || !root.isJsonObject()) {
             return Collections.emptyList();
         }
@@ -138,7 +140,8 @@ public final class CurseForgeApi {
     }
 
     public static FileDownload getLatestFileForTarget(int modId, String apiKey) throws IOException {
-        if (apiKey == null || apiKey.trim().isEmpty()) {
+        String cleanKey = ModHubConfig.sanitizeApiKey(apiKey);
+        if (cleanKey.isEmpty()) {
             throw new IOException("CurseForge API key is required.");
         }
 
@@ -146,7 +149,7 @@ public final class CurseForgeApi {
                 + "/files?gameVersion=" + TARGET_MC_VERSION
                 + "&modLoaderType=" + FABRIC_LOADER_TYPE + "&pageSize=20";
 
-        JsonElement root = HttpClientUtil.getJson(url, authHeaders(apiKey));
+        JsonElement root = HttpClientUtil.getJson(url, authHeaders(cleanKey));
         if (root == null || !root.isJsonObject()) {
             return null;
         }
@@ -199,6 +202,28 @@ public final class CurseForgeApi {
         return new FileDownload(modId, fileId, fileName, downloadUrl, requiredDeps);
     }
 
+    public static Map<String, String> authHeaders(String apiKey) {
+        Map<String, String> headers = new HashMap<>();
+        String cleanKey = ModHubConfig.sanitizeApiKey(apiKey);
+        if (!cleanKey.isEmpty()) {
+            headers.put("x-api-key", cleanKey);
+        }
+        headers.put("Accept", "application/json");
+        headers.put("User-Agent", HttpClientUtil.USER_AGENT);
+        return headers;
+    }
+
+    public static Map<String, String> downloadHeaders(String apiKey) {
+        Map<String, String> headers = new HashMap<>();
+        String cleanKey = ModHubConfig.sanitizeApiKey(apiKey);
+        if (!cleanKey.isEmpty()) {
+            headers.put("x-api-key", cleanKey);
+        }
+        headers.put("Accept", "*/*");
+        headers.put("User-Agent", HttpClientUtil.USER_AGENT);
+        return headers;
+    }
+
     private static JsonObject pickPreferredFile(JsonArray files) {
         JsonObject firstBeta = null;
         JsonObject firstAny = null;
@@ -224,13 +249,6 @@ public final class CurseForgeApi {
             }
         }
         return firstBeta != null ? firstBeta : firstAny;
-    }
-
-    private static Map<String, String> authHeaders(String apiKey) {
-        Map<String, String> headers = new HashMap<>();
-        headers.put("x-api-key", apiKey.trim());
-        headers.put("Accept", "application/json");
-        return headers;
     }
 
     private static String getString(JsonObject obj, String key, String defaultVal) {

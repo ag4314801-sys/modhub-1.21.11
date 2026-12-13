@@ -65,6 +65,8 @@ public class ModHubScreen extends Screen {
     private static final int BROWSE_ROW_HEIGHT = 54;
     private static final int INSTALLED_ROW_HEIGHT = 52;
     private static final int ICON_SIZE = 36;
+    private static final double DRAG_THRESHOLD_PX = 6.0;
+    private static final double WHEEL_SCROLL_STEP_PX = 24.0;
 
     private static final int[][] MONOGRAM_GRADIENTS = new int[][]{
             {0xFF06B6D4, 0xFF3B82F6},
@@ -88,7 +90,7 @@ public class ModHubScreen extends Screen {
     private int contentY1;
     private int contentY2;
 
-    // Browse state
+    // Browse state (pixel-based scrollOffset)
     private String searchQuery = "";
     private ModSource selectedSource = ModSource.ALL;
     private ModCategory selectedCategory = ModCategory.ALL;
@@ -98,10 +100,18 @@ public class ModHubScreen extends Screen {
     private final AtomicInteger searchGeneration = new AtomicInteger(0);
     private boolean initialSearchTriggered = false;
 
-    // Installed state
+    // Installed state (pixel-based scrollOffset)
     private List<InstalledModFile> installedMods = Collections.emptyList();
     private int installedScrollOffset = 0;
     private final Map<String, Float> toggleSlideAnim = new HashMap<>();
+
+    // Touch / click-and-drag scrolling state
+    private boolean dragPending = false;
+    private boolean isDraggingList = false;
+    private boolean draggingScrollbar = false;
+    private double dragStartX = 0.0;
+    private double dragStartY = 0.0;
+    private double dragLastY = 0.0;
 
     // Widgets
     private TextFieldWidget searchField;
@@ -132,6 +142,9 @@ public class ModHubScreen extends Screen {
 
         this.searchField = null;
         this.apiKeyField = null;
+        this.dragPending = false;
+        this.isDraggingList = false;
+        this.draggingScrollbar = false;
 
         if (activeTab == Tab.BROWSE) {
             initBrowseWidgets();
@@ -177,6 +190,7 @@ public class ModHubScreen extends Screen {
         this.addDrawableChild(ButtonWidget.builder(Text.literal("Src: " + selectedSource.getLabel()), btn -> {
             selectedSource = selectedSource.next();
             btn.setMessage(Text.literal("Src: " + selectedSource.getLabel()));
+            browseScrollOffset = 0;
             performSearch();
         }).dimensions(x, barY, sourceBtnW, 20).build());
 
@@ -184,6 +198,7 @@ public class ModHubScreen extends Screen {
         this.addDrawableChild(ButtonWidget.builder(Text.literal("Cat: " + selectedCategory.getLabel()), btn -> {
             selectedCategory = selectedCategory.next();
             btn.setMessage(Text.literal("Cat: " + selectedCategory.getLabel()));
+            browseScrollOffset = 0;
             performSearch();
         }).dimensions(x, barY, catBtnW, 20).build());
     }
@@ -192,6 +207,7 @@ public class ModHubScreen extends Screen {
         int barY = contentY1 + 22;
         this.addDrawableChild(ButtonWidget.builder(Text.literal("Refresh Mods"), btn -> {
             this.installedMods = ModHubClient.getInstalledModsManager().scanMods();
+            this.installedScrollOffset = 0;
             syncToggleAnimationTargets();
             ModHubClient.getModInstaller().setStatusMessage(
                     "Scanned /mods: " + installedMods.size() + " mod file(s) found."
@@ -214,12 +230,14 @@ public class ModHubScreen extends Screen {
         this.apiKeyField.setText(config.getTrimmedCurseForgeApiKey());
         this.apiKeyField.setSuggestion(config.hasCurseForgeApiKey() ? "" : "Paste CurseForge API key...");
         this.apiKeyField.setChangedListener(text ->
-                this.apiKeyField.setSuggestion(text.trim().isEmpty() ? "Paste CurseForge API key..." : "")
+                this.apiKeyField.setSuggestion(ModHubConfig.sanitizeApiKey(text).isEmpty() ? "Paste CurseForge API key..." : "")
         );
         this.addDrawableChild(this.apiKeyField);
 
         this.addDrawableChild(ButtonWidget.builder(Text.literal("Save"), btn -> {
-            config.curseForgeApiKey = this.apiKeyField.getText().trim();
+            String cleaned = ModHubConfig.sanitizeApiKey(this.apiKeyField.getText());
+            this.apiKeyField.setText(cleaned);
+            config.curseForgeApiKey = cleaned;
             config.save();
             this.settingsFeedback = config.hasCurseForgeApiKey()
                     ? "Saved CurseForge API key to config/modhub.json."
@@ -254,6 +272,11 @@ public class ModHubScreen extends Screen {
             return;
         }
         this.activeTab = target;
+        if (target == Tab.BROWSE) {
+            this.browseScrollOffset = 0;
+        } else if (target == Tab.INSTALLED) {
+            this.installedScrollOffset = 0;
+        }
         if (this.client != null) {
             this.clearAndInit();
         }
@@ -308,7 +331,7 @@ public class ModHubScreen extends Screen {
                     combined.addAll(CurseForgeApi.searchMods(query, category, limit, cfKey));
                 } catch (Exception e) {
                     ModHubClient.LOGGER.warn("CurseForge search failed", e);
-                    errors.add("CurseForge: " + e.getMessage());
+                    errors.add(e.getMessage());
                 }
             }
 
@@ -327,8 +350,8 @@ public class ModHubScreen extends Screen {
                     this.browseResults = outcome.results;
                     this.browseScrollOffset = 0;
 
-                    if (!outcome.errors.isEmpty() && outcome.results.isEmpty()) {
-                        ModHubClient.getModInstaller().setStatusMessage("Search error: " + outcome.errors.get(0));
+                    if (!outcome.errors.isEmpty()) {
+                        ModHubClient.getModInstaller().setStatusMessage(outcome.errors.get(0));
                     } else if (source == ModSource.CURSEFORGE && cfKey.isEmpty()) {
                         ModHubClient.getModInstaller().setStatusMessage(
                                 "Add a free CurseForge API key in Settings & API to browse CurseForge."
@@ -343,22 +366,41 @@ public class ModHubScreen extends Screen {
         });
     }
 
+    private int getBrowseListTop() {
+        boolean showCfHint = !ModHubClient.getConfig().hasCurseForgeApiKey()
+                && (selectedSource == ModSource.ALL || selectedSource == ModSource.CURSEFORGE);
+        return contentY1 + 48 + (showCfHint ? 23 : 0);
+    }
+
+    private int getInstalledListTop() {
+        return contentY1 + 48;
+    }
+
+    private int getMaxBrowseScrollOffset() {
+        int listTop = getBrowseListTop();
+        int viewportH = Math.max(1, contentY2 - listTop - 6);
+        int totalH = browseResults.size() * BROWSE_ROW_HEIGHT;
+        return Math.max(0, totalH - viewportH);
+    }
+
+    private int getMaxInstalledScrollOffset() {
+        int listTop = getInstalledListTop();
+        int viewportH = Math.max(1, contentY2 - listTop - 6);
+        int totalH = installedMods.size() * INSTALLED_ROW_HEIGHT;
+        return Math.max(0, totalH - viewportH);
+    }
+
     @Override
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-        // Dark translucent slate backdrop
         context.fill(0, 0, this.width, this.height, COLOR_BACKDROP);
 
-        // Rounded-look inner shell with subtle 1px border
         drawRoundedPanel(context, shellX1, shellY1, shellX2, shellY2, COLOR_SHELL_BG, COLOR_BORDER);
 
-        // Glowing cyan-to-indigo top accent bar + soft vertical glow halo
         drawHorizontalGradient(context, shellX1 + 2, shellY1 + 1, shellX2 - 2, shellY1 + 4, COLOR_CYAN, COLOR_INDIGO);
         context.fillGradient(shellX1 + 2, shellY1 + 4, shellX2 - 2, shellY1 + 12, 0x2A06B6D4, 0x0006B6D4);
 
-        // Left navigation sidebar
         renderSidebar(context, mouseX, mouseY);
 
-        // Active tab content panels & cards
         if (activeTab == Tab.BROWSE) {
             renderBrowseTab(context, mouseX, mouseY);
         } else if (activeTab == Tab.INSTALLED) {
@@ -367,7 +409,6 @@ public class ModHubScreen extends Screen {
             renderSettingsTab(context);
         }
 
-        // Bottom status footer
         renderFooter(context);
     }
 
@@ -385,7 +426,6 @@ public class ModHubScreen extends Screen {
         context.fill(sbX1, sbY1, sbX2, sbY2, COLOR_SIDEBAR_BG);
         context.fill(sbX2, sbY1, sbX2 + 1, sbY2, COLOR_BORDER);
 
-        // App Title: MODHUB + 1.21.11 pill
         context.drawTextWithShadow(this.textRenderer, "\u00A7lMODHUB", sbX1 + 12, sbY1 + 12, COLOR_TEXT_PRIMARY);
         int pillX1 = sbX1 + 64;
         int pillY1 = sbY1 + 10;
@@ -395,7 +435,6 @@ public class ModHubScreen extends Screen {
 
         context.fill(sbX1 + 10, sbY1 + 39, sbX2 - 10, sbY1 + 40, COLOR_BORDER);
 
-        // 3 Sidebar Tabs
         int tabStartY = sbY1 + 48;
         int tabH = 28;
         int tabGap = 6;
@@ -430,7 +469,6 @@ public class ModHubScreen extends Screen {
                 mouseX, mouseY
         );
 
-        // Prominent bottom "Close & Apply (N)" button (pulsing crimson when changes pending)
         int btnX1 = sbX1 + 10;
         int btnX2 = sbX2 - 10;
         int btnY2 = sbY2 - 10;
@@ -508,18 +546,18 @@ public class ModHubScreen extends Screen {
         boolean showCfHint = !ModHubClient.getConfig().hasCurseForgeApiKey()
                 && (selectedSource == ModSource.ALL || selectedSource == ModSource.CURSEFORGE);
 
-        int listTop = contentY1 + 48;
         if (showCfHint) {
-            drawRoundedPanel(context, contentX1, listTop, contentX2, listTop + 18, 0xCC292012, 0x88F59E0B);
-            context.fill(contentX1 + 1, listTop + 2, contentX1 + 4, listTop + 16, COLOR_AMBER);
+            int hintTop = contentY1 + 48;
+            drawRoundedPanel(context, contentX1, hintTop, contentX2, hintTop + 18, 0xCC292012, 0x88F59E0B);
+            context.fill(contentX1 + 1, hintTop + 2, contentX1 + 4, hintTop + 16, COLOR_AMBER);
             String hint = this.textRenderer.trimToWidth(
                     "CurseForge API key not set — showing Modrinth results. Add a free key in Settings & API.",
                     Math.max(40, contentX2 - contentX1 - 16)
             );
-            context.drawTextWithShadow(this.textRenderer, hint, contentX1 + 10, listTop + 5, COLOR_TEXT_HINT);
-            listTop += 23;
+            context.drawTextWithShadow(this.textRenderer, hint, contentX1 + 10, hintTop + 5, COLOR_TEXT_HINT);
         }
 
+        int listTop = getBrowseListTop();
         int listBottom = contentY2;
         drawRoundedPanel(context, contentX1, listTop, contentX2, listBottom, 0x88090D16, COLOR_BORDER);
 
@@ -540,26 +578,26 @@ public class ModHubScreen extends Screen {
             return;
         }
 
-        int visibleRows = Math.max(1, (listBottom - listTop - 6) / BROWSE_ROW_HEIGHT);
-        int maxScroll = Math.max(0, browseResults.size() - visibleRows);
-        if (browseScrollOffset > maxScroll) {
-            browseScrollOffset = maxScroll;
-        }
+        int maxScroll = getMaxBrowseScrollOffset();
+        browseScrollOffset = Math.max(0, Math.min(maxScroll, browseScrollOffset));
 
         ModInstaller installer = ModHubClient.getModInstaller();
         int rowX1 = contentX1 + 6;
-        int rowX2 = contentX2 - 12;
+        int rowX2 = contentX2 - (maxScroll > 0 ? 14 : 6);
+        int viewportH = Math.max(1, listBottom - listTop - 6);
+        int totalContentH = browseResults.size() * BROWSE_ROW_HEIGHT;
 
-        for (int i = 0; i < visibleRows; i++) {
-            int idx = browseScrollOffset + i;
-            if (idx >= browseResults.size()) {
-                break;
-            }
-            ModEntry entry = browseResults.get(idx);
-            int y1 = listTop + 4 + i * BROWSE_ROW_HEIGHT;
+        context.enableScissor(contentX1 + 1, listTop + 1, contentX2 - 1, listBottom - 1);
+        for (int i = 0; i < browseResults.size(); i++) {
+            int y1 = listTop + 4 + i * BROWSE_ROW_HEIGHT - browseScrollOffset;
             int y2 = y1 + BROWSE_ROW_HEIGHT - 5;
+            if (y2 < listTop || y1 > listBottom) {
+                continue;
+            }
 
-            boolean hovered = mouseX >= rowX1 && mouseX <= rowX2 && mouseY >= y1 && mouseY <= y2;
+            ModEntry entry = browseResults.get(i);
+            boolean hovered = !isDraggingList && mouseX >= rowX1 && mouseX <= rowX2
+                    && mouseY >= Math.max(listTop, y1) && mouseY <= Math.min(listBottom, y2);
             drawRoundedPanel(
                     context,
                     rowX1, y1, rowX2, y2,
@@ -567,7 +605,6 @@ public class ModHubScreen extends Screen {
                     hovered ? COLOR_BORDER_HOVER : COLOR_BORDER
             );
 
-            // Framed 36x36 Icon Box
             int frameX = rowX1 + 6;
             int frameY = y1 + (y2 - y1 - (ICON_SIZE + 4)) / 2;
             drawRoundedPanel(context, frameX, frameY, frameX + ICON_SIZE + 4, frameY + ICON_SIZE + 4,
@@ -576,7 +613,6 @@ public class ModHubScreen extends Screen {
             Identifier iconId = ModIconCache.getOrLoadRemoteIcon(entry.getIconUrl());
             renderIconOrMonogram(context, iconId, entry.getTitle(), frameX + 2, frameY + 2, ICON_SIZE);
 
-            // Install button bounds
             int btnW = 78;
             int btnH = 22;
             int btnX1 = rowX2 - btnW - 8;
@@ -584,7 +620,6 @@ public class ModHubScreen extends Screen {
             int btnX2 = btnX1 + btnW;
             int btnY2 = btnY1 + btnH;
 
-            // Source pill badge
             boolean isMr = entry.getSource() == ModSource.MODRINTH;
             String sourceText = isMr ? "MODRINTH" : "CURSEFORGE";
             int sourceColor = isMr ? COLOR_EMERALD : COLOR_AMBER;
@@ -603,7 +638,6 @@ public class ModHubScreen extends Screen {
                 context.drawTextWithShadow(this.textRenderer, sourceText, pillX1 + 5, y1 + 7, sourceColor);
             }
 
-            // Author + Formatted Download Count
             int metaMaxW = Math.max(60, btnX1 - textX - 10);
             String metaLine = "by " + entry.getAuthor() + "  \u2022  " + entry.getFormattedDownloads() + " downloads";
             context.drawTextWithShadow(
@@ -612,14 +646,13 @@ public class ModHubScreen extends Screen {
                     textX, y1 + 20, 0xFFCBD5E1
             );
 
-            // 1-line trimmed description
             String descLine = this.textRenderer.trimToWidth(entry.getDescription(), metaMaxW);
             context.drawTextWithShadow(this.textRenderer, descLine, textX, y1 + 33, COLOR_TEXT_SECONDARY);
 
-            // Install button with live animated progress bar
             boolean installing = installer.isInstalling(entry);
             boolean installed = !installing && installer.isLikelyInstalled(entry);
-            boolean btnHover = mouseX >= btnX1 && mouseX <= btnX2 && mouseY >= btnY1 && mouseY <= btnY2;
+            boolean btnHover = !isDraggingList && mouseX >= btnX1 && mouseX <= btnX2
+                    && mouseY >= Math.max(listTop, btnY1) && mouseY <= Math.min(listBottom, btnY2);
 
             if (installing) {
                 drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, 0xFF0F172A, COLOR_CYAN);
@@ -643,8 +676,12 @@ public class ModHubScreen extends Screen {
                 context.drawTextWithShadow(this.textRenderer, lbl, btnX1 + (btnW - lw) / 2, btnY1 + 7, COLOR_TEXT_PRIMARY);
             }
         }
+        context.disableScissor();
 
-        renderScrollbar(context, contentX2 - 7, listTop + 4, listBottom - 4, browseResults.size(), visibleRows, browseScrollOffset);
+        if (maxScroll > 0) {
+            renderScrollbar(context, contentX2 - 8, listTop + 4, listBottom - 4,
+                    totalContentH, viewportH, browseScrollOffset, maxScroll, mouseX, mouseY);
+        }
     }
 
     private void renderInstalledTab(DrawContext context, int mouseX, int mouseY) {
@@ -655,7 +692,7 @@ public class ModHubScreen extends Screen {
         );
         context.drawTextWithShadow(this.textRenderer, folderText, contentX1 + 100, contentY1 + 28, COLOR_TEXT_SECONDARY);
 
-        int listTop = contentY1 + 48;
+        int listTop = getInstalledListTop();
         int listBottom = contentY2;
         drawRoundedPanel(context, contentX1, listTop, contentX2, listBottom, 0x88090D16, COLOR_BORDER);
 
@@ -668,25 +705,25 @@ public class ModHubScreen extends Screen {
             return;
         }
 
-        int visibleRows = Math.max(1, (listBottom - listTop - 6) / INSTALLED_ROW_HEIGHT);
-        int maxScroll = Math.max(0, installedMods.size() - visibleRows);
-        if (installedScrollOffset > maxScroll) {
-            installedScrollOffset = maxScroll;
-        }
+        int maxScroll = getMaxInstalledScrollOffset();
+        installedScrollOffset = Math.max(0, Math.min(maxScroll, installedScrollOffset));
 
         int rowX1 = contentX1 + 6;
-        int rowX2 = contentX2 - 12;
+        int rowX2 = contentX2 - (maxScroll > 0 ? 14 : 6);
+        int viewportH = Math.max(1, listBottom - listTop - 6);
+        int totalContentH = installedMods.size() * INSTALLED_ROW_HEIGHT;
 
-        for (int i = 0; i < visibleRows; i++) {
-            int idx = installedScrollOffset + i;
-            if (idx >= installedMods.size()) {
-                break;
-            }
-            InstalledModFile mod = installedMods.get(idx);
-            int y1 = listTop + 4 + i * INSTALLED_ROW_HEIGHT;
+        context.enableScissor(contentX1 + 1, listTop + 1, contentX2 - 1, listBottom - 1);
+        for (int i = 0; i < installedMods.size(); i++) {
+            int y1 = listTop + 4 + i * INSTALLED_ROW_HEIGHT - installedScrollOffset;
             int y2 = y1 + INSTALLED_ROW_HEIGHT - 5;
+            if (y2 < listTop || y1 > listBottom) {
+                continue;
+            }
 
-            boolean hovered = mouseX >= rowX1 && mouseX <= rowX2 && mouseY >= y1 && mouseY <= y2;
+            InstalledModFile mod = installedMods.get(i);
+            boolean hovered = !isDraggingList && mouseX >= rowX1 && mouseX <= rowX2
+                    && mouseY >= Math.max(listTop, y1) && mouseY <= Math.min(listBottom, y2);
             drawRoundedPanel(
                     context,
                     rowX1, y1, rowX2, y2,
@@ -694,7 +731,6 @@ public class ModHubScreen extends Screen {
                     hovered ? COLOR_BORDER_HOVER : COLOR_BORDER
             );
 
-            // Framed 36x36 Local JAR Icon
             int frameX = rowX1 + 6;
             int frameY = y1 + (y2 - y1 - (ICON_SIZE + 4)) / 2;
             drawRoundedPanel(context, frameX, frameY, frameX + ICON_SIZE + 4, frameY + ICON_SIZE + 4,
@@ -703,7 +739,6 @@ public class ModHubScreen extends Screen {
             Identifier localIcon = ModIconCache.getOrLoadLocalJarIcon(mod);
             renderIconOrMonogram(context, localIcon, mod.getDisplayName(), frameX + 2, frameY + 2, ICON_SIZE);
 
-            // Right-side controls: animated sliding ON/OFF pill + Delete button
             int delW = 54;
             int delH = 20;
             int delX2 = rowX2 - 8;
@@ -736,7 +771,6 @@ public class ModHubScreen extends Screen {
                     textX, y1 + 26, COLOR_TEXT_SECONDARY
             );
 
-            // Smooth-sliding ON/OFF toggle pill
             String toggleKey = getToggleKey(mod);
             float currentSlide = toggleSlideAnim.getOrDefault(toggleKey, mod.isEnabled() ? 1.0f : 0.0f);
             float targetSlide = mod.isEnabled() ? 1.0f : 0.0f;
@@ -746,7 +780,8 @@ public class ModHubScreen extends Screen {
             }
             toggleSlideAnim.put(toggleKey, currentSlide);
 
-            boolean pillHover = mouseX >= pillX1 && mouseX <= pillX2 && mouseY >= pillY1 && mouseY <= pillY2;
+            boolean pillHover = !isDraggingList && mouseX >= pillX1 && mouseX <= pillX2
+                    && mouseY >= Math.max(listTop, pillY1) && mouseY <= Math.min(listBottom, pillY2);
             int trackColor = blendColors(COLOR_SLATE_MUTED, COLOR_EMERALD, currentSlide);
             drawRoundedPanel(context, pillX1, pillY1, pillX2, pillY2, trackColor, pillHover ? COLOR_BORDER_HOVER : COLOR_BORDER);
 
@@ -760,8 +795,8 @@ public class ModHubScreen extends Screen {
             int knobX = knobMinX + Math.round((knobMaxX - knobMinX) * currentSlide);
             drawRoundedPanel(context, knobX, pillY1 + 2, knobX + knobSize, pillY2 - 2, COLOR_TEXT_PRIMARY, 0xFFCBD5E1);
 
-            // Delete button
-            boolean delHover = mouseX >= delX1 && mouseX <= delX2 && mouseY >= delY1 && mouseY <= delY2;
+            boolean delHover = !isDraggingList && mouseX >= delX1 && mouseX <= delX2
+                    && mouseY >= Math.max(listTop, delY1) && mouseY <= Math.min(listBottom, delY2);
             drawRoundedPanel(
                     context, delX1, delY1, delX2, delY2,
                     delHover ? COLOR_CRIMSON : 0xCC7F1D1D,
@@ -771,8 +806,12 @@ public class ModHubScreen extends Screen {
             int dlw = this.textRenderer.getWidth(delLabel);
             context.drawTextWithShadow(this.textRenderer, delLabel, delX1 + (delW - dlw) / 2, delY1 + 6, COLOR_TEXT_PRIMARY);
         }
+        context.disableScissor();
 
-        renderScrollbar(context, contentX2 - 7, listTop + 4, listBottom - 4, installedMods.size(), visibleRows, installedScrollOffset);
+        if (maxScroll > 0) {
+            renderScrollbar(context, contentX2 - 8, listTop + 4, listBottom - 4,
+                    totalContentH, viewportH, installedScrollOffset, maxScroll, mouseX, mouseY);
+        }
     }
 
     private void renderSettingsTab(DrawContext context) {
@@ -871,16 +910,30 @@ public class ModHubScreen extends Screen {
         return cleaned.substring(0, Math.min(2, cleaned.length())).toUpperCase(Locale.ROOT);
     }
 
-    private void renderScrollbar(DrawContext context, int x, int y1, int y2, int totalItems, int visibleRows, int scrollOffset) {
-        if (totalItems <= visibleRows) {
+    private void renderScrollbar(
+            DrawContext context,
+            int x1, int y1, int y2,
+            int totalContentH, int viewportH,
+            int scrollOffset, int maxScroll,
+            int mouseX, int mouseY
+    ) {
+        if (maxScroll <= 0 || totalContentH <= 0) {
             return;
         }
-        int trackH = Math.max(12, y2 - y1);
-        context.fill(x, y1, x + 4, y2, 0x661E293B);
-        int thumbH = Math.max(18, (int) ((float) visibleRows / (float) totalItems * trackH));
-        int maxOffset = Math.max(1, totalItems - visibleRows);
-        int thumbY = y1 + (int) ((float) scrollOffset / (float) maxOffset * (trackH - thumbH));
-        context.fillGradient(x, thumbY, x + 4, thumbY + thumbH, COLOR_CYAN, COLOR_INDIGO);
+        int x2 = x1 + 6;
+        int trackH = Math.max(16, y2 - y1);
+        context.fill(x1, y1, x2, y2, 0x881E293B);
+
+        int thumbH = Math.max(22, Math.round((float) viewportH / (float) totalContentH * trackH));
+        int thumbRange = Math.max(1, trackH - thumbH);
+        int thumbY = y1 + Math.round((float) scrollOffset / (float) maxScroll * thumbRange);
+        boolean active = draggingScrollbar || (mouseX >= x1 - 3 && mouseX <= x2 + 3 && mouseY >= y1 && mouseY <= y2);
+
+        context.fillGradient(
+                x1, thumbY, x2, thumbY + thumbH,
+                active ? 0xFF38BDF8 : COLOR_CYAN,
+                active ? 0xFF818CF8 : COLOR_INDIGO
+        );
     }
 
     private void drawRoundedPanel(DrawContext context, int x1, int y1, int x2, int y2, int fillColor, int borderColor) {
@@ -938,14 +991,98 @@ public class ModHubScreen extends Screen {
             if (handleSidebarClick(mouseX, mouseY)) {
                 return true;
             }
-            if (activeTab == Tab.BROWSE && handleBrowseRowClick(mouseX, mouseY)) {
-                return true;
-            }
-            if (activeTab == Tab.INSTALLED && handleInstalledRowClick(mouseX, mouseY)) {
-                return true;
+            if (activeTab == Tab.BROWSE || activeTab == Tab.INSTALLED) {
+                int listTop = activeTab == Tab.BROWSE ? getBrowseListTop() : getInstalledListTop();
+                int maxScroll = activeTab == Tab.BROWSE ? getMaxBrowseScrollOffset() : getMaxInstalledScrollOffset();
+                if (mouseX >= contentX1 && mouseX <= contentX2 && mouseY >= listTop && mouseY <= contentY2) {
+                    if (maxScroll > 0 && mouseX >= contentX2 - 12) {
+                        this.draggingScrollbar = true;
+                        updateScrollFromScrollbarY(mouseY);
+                        return true;
+                    }
+                    this.dragPending = true;
+                    this.isDraggingList = false;
+                    this.dragStartX = mouseX;
+                    this.dragStartY = mouseY;
+                    this.dragLastY = mouseY;
+                    return true;
+                }
             }
         }
         return super.mouseClicked(click, doubled);
+    }
+
+    @Override
+    public boolean mouseDragged(Click click, double offsetX, double offsetY) {
+        if (click.button() == 0) {
+            if (draggingScrollbar) {
+                updateScrollFromScrollbarY(click.y());
+                return true;
+            }
+            if (dragPending) {
+                double dx = click.x() - dragStartX;
+                double dy = click.y() - dragStartY;
+                if (!isDraggingList && (Math.abs(dy) >= DRAG_THRESHOLD_PX || Math.abs(dx) >= DRAG_THRESHOLD_PX)) {
+                    isDraggingList = true;
+                }
+                if (isDraggingList) {
+                    int deltaPx = (int) Math.round(dragLastY - click.y());
+                    dragLastY = click.y();
+                    applyScrollDelta(deltaPx);
+                    return true;
+                }
+            }
+        }
+        return super.mouseDragged(click, offsetX, offsetY);
+    }
+
+    @Override
+    public boolean mouseReleased(Click click) {
+        if (click.button() == 0) {
+            if (draggingScrollbar) {
+                draggingScrollbar = false;
+                return true;
+            }
+            if (dragPending) {
+                boolean wasDragging = isDraggingList;
+                dragPending = false;
+                isDraggingList = false;
+                if (!wasDragging) {
+                    if (activeTab == Tab.BROWSE && handleBrowseRowClick(click.x(), click.y())) {
+                        return true;
+                    }
+                    if (activeTab == Tab.INSTALLED && handleInstalledRowClick(click.x(), click.y())) {
+                        return true;
+                    }
+                }
+                return true;
+            }
+        }
+        return super.mouseReleased(click);
+    }
+
+    private void updateScrollFromScrollbarY(double mouseY) {
+        int listTop = (activeTab == Tab.BROWSE ? getBrowseListTop() : getInstalledListTop()) + 4;
+        int listBottom = contentY2 - 4;
+        int trackH = Math.max(1, listBottom - listTop);
+        double ratio = Math.max(0.0, Math.min(1.0, (mouseY - listTop) / (double) trackH));
+        if (activeTab == Tab.BROWSE) {
+            int max = getMaxBrowseScrollOffset();
+            browseScrollOffset = (int) Math.round(ratio * max);
+        } else if (activeTab == Tab.INSTALLED) {
+            int max = getMaxInstalledScrollOffset();
+            installedScrollOffset = (int) Math.round(ratio * max);
+        }
+    }
+
+    private void applyScrollDelta(int deltaPx) {
+        if (activeTab == Tab.BROWSE) {
+            int max = getMaxBrowseScrollOffset();
+            browseScrollOffset = Math.max(0, Math.min(max, browseScrollOffset + deltaPx));
+        } else if (activeTab == Tab.INSTALLED) {
+            int max = getMaxInstalledScrollOffset();
+            installedScrollOffset = Math.max(0, Math.min(max, installedScrollOffset + deltaPx));
+        }
     }
 
     private boolean handleSidebarClick(double mouseX, double mouseY) {
@@ -995,26 +1132,23 @@ public class ModHubScreen extends Screen {
     }
 
     private boolean handleBrowseRowClick(double mouseX, double mouseY) {
-        boolean showCfHint = !ModHubClient.getConfig().hasCurseForgeApiKey()
-                && (selectedSource == ModSource.ALL || selectedSource == ModSource.CURSEFORGE);
-        int listTop = contentY1 + 48 + (showCfHint ? 23 : 0);
+        int listTop = getBrowseListTop();
         int listBottom = contentY2;
 
         if (mouseY < listTop || mouseY > listBottom || browseResults.isEmpty()) {
             return false;
         }
 
-        int visibleRows = Math.max(1, (listBottom - listTop - 6) / BROWSE_ROW_HEIGHT);
-        int rowX2 = contentX2 - 12;
+        int maxScroll = getMaxBrowseScrollOffset();
+        int rowX2 = contentX2 - (maxScroll > 0 ? 14 : 6);
         ModInstaller installer = ModHubClient.getModInstaller();
 
-        for (int i = 0; i < visibleRows; i++) {
-            int idx = browseScrollOffset + i;
-            if (idx >= browseResults.size()) {
-                break;
-            }
-            int y1 = listTop + 4 + i * BROWSE_ROW_HEIGHT;
+        for (int i = 0; i < browseResults.size(); i++) {
+            int y1 = listTop + 4 + i * BROWSE_ROW_HEIGHT - browseScrollOffset;
             int y2 = y1 + BROWSE_ROW_HEIGHT - 5;
+            if (y2 < listTop || y1 > listBottom) {
+                continue;
+            }
 
             int btnW = 78;
             int btnH = 22;
@@ -1024,7 +1158,7 @@ public class ModHubScreen extends Screen {
             int btnY2 = btnY1 + btnH;
 
             if (mouseX >= btnX1 && mouseX <= btnX2 && mouseY >= btnY1 && mouseY <= btnY2) {
-                ModEntry entry = browseResults.get(idx);
+                ModEntry entry = browseResults.get(i);
                 if (!installer.isInstalling(entry)) {
                     installer.installModAsync(entry).thenRun(() -> {
                         if (this.client != null) {
@@ -1042,24 +1176,23 @@ public class ModHubScreen extends Screen {
     }
 
     private boolean handleInstalledRowClick(double mouseX, double mouseY) {
-        int listTop = contentY1 + 48;
+        int listTop = getInstalledListTop();
         int listBottom = contentY2;
 
         if (mouseY < listTop || mouseY > listBottom || installedMods.isEmpty()) {
             return false;
         }
 
-        int visibleRows = Math.max(1, (listBottom - listTop - 6) / INSTALLED_ROW_HEIGHT);
-        int rowX2 = contentX2 - 12;
+        int maxScroll = getMaxInstalledScrollOffset();
+        int rowX2 = contentX2 - (maxScroll > 0 ? 14 : 6);
         InstalledModsManager manager = ModHubClient.getInstalledModsManager();
 
-        for (int i = 0; i < visibleRows; i++) {
-            int idx = installedScrollOffset + i;
-            if (idx >= installedMods.size()) {
-                break;
-            }
-            int y1 = listTop + 4 + i * INSTALLED_ROW_HEIGHT;
+        for (int i = 0; i < installedMods.size(); i++) {
+            int y1 = listTop + 4 + i * INSTALLED_ROW_HEIGHT - installedScrollOffset;
             int y2 = y1 + INSTALLED_ROW_HEIGHT - 5;
+            if (y2 < listTop || y1 > listBottom) {
+                continue;
+            }
 
             int delW = 54;
             int delH = 20;
@@ -1075,7 +1208,7 @@ public class ModHubScreen extends Screen {
             int pillY1 = y1 + (y2 - y1 - pillH) / 2;
             int pillY2 = pillY1 + pillH;
 
-            InstalledModFile mod = installedMods.get(idx);
+            InstalledModFile mod = installedMods.get(i);
 
             if (mouseX >= pillX1 && mouseX <= pillX2 && mouseY >= pillY1 && mouseY <= pillY2) {
                 String error = manager.toggleMod(mod);
@@ -1108,21 +1241,12 @@ public class ModHubScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        int delta = verticalAmount > 0 ? -1 : 1;
-        if (activeTab == Tab.BROWSE) {
-            boolean showCfHint = !ModHubClient.getConfig().hasCurseForgeApiKey()
-                    && (selectedSource == ModSource.ALL || selectedSource == ModSource.CURSEFORGE);
-            int listTop = contentY1 + 48 + (showCfHint ? 23 : 0);
-            int visibleRows = Math.max(1, (contentY2 - listTop - 6) / BROWSE_ROW_HEIGHT);
-            int maxScroll = Math.max(0, browseResults.size() - visibleRows);
-            browseScrollOffset = Math.max(0, Math.min(maxScroll, browseScrollOffset + delta));
-            return true;
-        }
-        if (activeTab == Tab.INSTALLED) {
-            int listTop = contentY1 + 48;
-            int visibleRows = Math.max(1, (contentY2 - listTop - 6) / INSTALLED_ROW_HEIGHT);
-            int maxScroll = Math.max(0, installedMods.size() - visibleRows);
-            installedScrollOffset = Math.max(0, Math.min(maxScroll, installedScrollOffset + delta));
+        if ((activeTab == Tab.BROWSE || activeTab == Tab.INSTALLED) && verticalAmount != 0.0) {
+            int deltaPx = (int) Math.round(-verticalAmount * WHEEL_SCROLL_STEP_PX);
+            if (deltaPx == 0) {
+                deltaPx = verticalAmount > 0 ? -12 : 12;
+            }
+            applyScrollDelta(deltaPx);
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
