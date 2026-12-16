@@ -104,6 +104,33 @@ public class InstalledModsManager {
         return cachedMods;
     }
 
+    /**
+     * Counts only active enabled mods (files ending with .jar and NOT .jar.disabled / .disabled).
+     */
+    public int getEnabledModCount() {
+        int count = 0;
+        for (InstalledModFile mod : cachedMods) {
+            String lower = mod.getFileName().toLowerCase(Locale.ROOT);
+            if (mod.isEnabled() && lower.endsWith(JAR_SUFFIX) && !lower.endsWith(".disabled")) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Counts disabled mod files (.jar.disabled).
+     */
+    public int getDisabledModCount() {
+        int count = 0;
+        for (InstalledModFile mod : cachedMods) {
+            if (!mod.isEnabled() || mod.getFileName().toLowerCase(Locale.ROOT).endsWith(".disabled")) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public boolean isModIdPresent(String modId) {
         if (modId == null || modId.trim().isEmpty()) {
             return false;

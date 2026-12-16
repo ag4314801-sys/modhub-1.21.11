@@ -10,7 +10,6 @@ import com.modhub.model.InstalledModFile;
 import com.modhub.model.ModCategory;
 import com.modhub.model.ModEntry;
 import com.modhub.model.ModSource;
-import com.modhub.util.PlatformDetector;
 import net.minecraft.client.gl.RenderPipelines;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
@@ -53,6 +52,8 @@ public class ModHubScreen extends Screen {
     private static final int COLOR_INDIGO = 0xFF6366F1;
     private static final int COLOR_EMERALD = 0xFF10B981;
     private static final int COLOR_EMERALD_DARK = 0xFF059669;
+    private static final int COLOR_TEAL = 0xFF0D9488;
+    private static final int COLOR_TEAL_LIGHT = 0xFF5EEAD4;
     private static final int COLOR_AMBER = 0xFFF59E0B;
     private static final int COLOR_CRIMSON = 0xFFDC2626;
     private static final int COLOR_SLATE_MUTED = 0xFF374151;
@@ -60,9 +61,8 @@ public class ModHubScreen extends Screen {
     private static final int COLOR_TEXT_SECONDARY = 0xFF94A3B8;
     private static final int COLOR_TEXT_HINT = 0xFFFDE68A;
 
-    private static final int SHELL_MARGIN = 10;
+    private static final int SHELL_MARGIN = 6;
     private static final int SIDEBAR_WIDTH = 148;
-    private static final int FOOTER_HEIGHT = 28;
     private static final int BROWSE_ROW_HEIGHT = 54;
     private static final int INSTALLED_ROW_HEIGHT = 52;
     private static final int ICON_SIZE = 36;
@@ -90,12 +90,14 @@ public class ModHubScreen extends Screen {
     private int contentX2;
     private int contentY1;
     private int contentY2;
+    private int footerY;
 
     // Browse state (pixel-based scrollOffset)
     private String searchQuery = "";
     private ModSource selectedSource = ModSource.ALL;
     private ModCategory selectedCategory = ModCategory.ALL;
     private List<ModEntry> browseResults = Collections.emptyList();
+    private int totalBrowseHits = 0;
     private boolean isSearching = false;
     private int browseScrollOffset = 0;
     private final AtomicInteger searchGeneration = new AtomicInteger(0);
@@ -136,16 +138,21 @@ public class ModHubScreen extends Screen {
         this.shellX2 = this.width - SHELL_MARGIN;
         this.shellY2 = this.height - SHELL_MARGIN;
 
+        this.footerY = this.height - 20;
         this.contentX1 = shellX1 + SIDEBAR_WIDTH + 10;
         this.contentX2 = shellX2 - 10;
-        this.contentY1 = shellY1 + 12;
-        this.contentY2 = shellY2 - FOOTER_HEIGHT - 6;
+        this.contentY1 = shellY1 + 10;
+        this.contentY2 = this.footerY - 8;
 
         this.searchField = null;
         this.apiKeyField = null;
         this.dragPending = false;
         this.isDraggingList = false;
         this.draggingScrollbar = false;
+
+        // Clamp scroll offsets cleanly on fullscreen/window resize
+        this.browseScrollOffset = Math.max(0, Math.min(this.browseScrollOffset, getMaxBrowseScrollOffset()));
+        this.installedScrollOffset = Math.max(0, Math.min(this.installedScrollOffset, getMaxInstalledScrollOffset()));
 
         if (activeTab == Tab.BROWSE) {
             initBrowseWidgets();
@@ -317,10 +324,13 @@ public class ModHubScreen extends Screen {
         CompletableFuture.supplyAsync(() -> {
             List<ModEntry> combined = new ArrayList<>();
             List<String> errors = new ArrayList<>();
+            int totalHits = 0;
 
             if (source == ModSource.ALL || source == ModSource.MODRINTH) {
                 try {
-                    combined.addAll(ModrinthApi.searchMods(query, category, limit));
+                    ModrinthApi.SearchResultPage page = ModrinthApi.searchMods(query, category, limit);
+                    combined.addAll(page.mods);
+                    totalHits += page.totalHits;
                 } catch (Exception e) {
                     ModHubClient.LOGGER.warn("Modrinth search failed", e);
                     errors.add("Modrinth: " + e.getMessage());
@@ -329,7 +339,9 @@ public class ModHubScreen extends Screen {
 
             if ((source == ModSource.ALL || source == ModSource.CURSEFORGE) && !cfKey.isEmpty()) {
                 try {
-                    combined.addAll(CurseForgeApi.searchMods(query, category, limit, cfKey));
+                    CurseForgeApi.SearchResultPage page = CurseForgeApi.searchMods(query, category, limit, cfKey);
+                    combined.addAll(page.mods);
+                    totalHits += page.totalCount;
                 } catch (Exception e) {
                     ModHubClient.LOGGER.warn("CurseForge search failed", e);
                     errors.add(e.getMessage());
@@ -340,7 +352,7 @@ public class ModHubScreen extends Screen {
                 combined.sort(Comparator.comparingLong(ModEntry::getDownloads).reversed());
             }
 
-            return new SearchOutcome(combined, errors);
+            return new SearchOutcome(combined, Math.max(combined.size(), totalHits), errors);
         }).thenAccept(outcome -> {
             if (this.client != null) {
                 this.client.execute(() -> {
@@ -349,6 +361,7 @@ public class ModHubScreen extends Screen {
                     }
                     this.isSearching = false;
                     this.browseResults = outcome.results;
+                    this.totalBrowseHits = outcome.totalHits;
                     this.browseScrollOffset = 0;
 
                     if (!outcome.errors.isEmpty()) {
@@ -357,9 +370,11 @@ public class ModHubScreen extends Screen {
                         ModHubClient.getModInstaller().setStatusMessage(
                                 "Add a free CurseForge API key in Settings & API to browse CurseForge."
                         );
+                    } else if (ModHubClient.hasPendingChanges()) {
+                        ModHubClient.getModInstaller().setStatusMessage(ModHubClient.PENDING_CHANGES_HINT);
                     } else {
                         ModHubClient.getModInstaller().setStatusMessage(
-                                "Found " + outcome.results.size() + " mod(s) for 1.21.11 Fabric."
+                                "Found " + formatCountWithCommas(outcome.totalHits) + " mod(s) for 1.21.11 Fabric."
                         );
                     }
                 });
@@ -410,13 +425,12 @@ public class ModHubScreen extends Screen {
             renderSettingsTab(context);
         }
 
-        renderFooter(context, mouseX, mouseY);
+        renderFooter(context);
     }
 
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         super.render(context, mouseX, mouseY, delta);
-        renderApplyButtonTooltipIfHovered(context, mouseX, mouseY);
     }
 
     private void renderSidebar(DrawContext context, int mouseX, int mouseY) {
@@ -444,17 +458,18 @@ public class ModHubScreen extends Screen {
         renderSidebarTab(
                 context, sbX1 + 8, tabStartY, sbX2 - 8, tabStartY + tabH,
                 "Discover Store",
-                browseResults.isEmpty() ? "" : String.valueOf(browseResults.size()),
+                totalBrowseHits > 0 ? formatCompactCount(totalBrowseHits) : "",
                 COLOR_CYAN,
                 activeTab == Tab.BROWSE,
                 mouseX, mouseY
         );
 
         int tab2Y = tabStartY + tabH + tabGap;
+        int enabledCount = ModHubClient.getInstalledModsManager().getEnabledModCount();
         renderSidebarTab(
                 context, sbX1 + 8, tab2Y, sbX2 - 8, tab2Y + tabH,
                 "Installed Mods",
-                String.valueOf(installedMods.size()),
+                String.valueOf(enabledCount),
                 COLOR_EMERALD,
                 activeTab == Tab.INSTALLED,
                 mouseX, mouseY
@@ -476,27 +491,20 @@ public class ModHubScreen extends Screen {
         int btnY2 = sbY2 - 10;
         int btnY1 = btnY2 - 28;
         boolean hasPending = ModHubClient.hasPendingChanges();
-        int pending = ModHubClient.getPendingChanges();
         boolean btnHover = mouseX >= btnX1 && mouseX <= btnX2 && mouseY >= btnY1 && mouseY <= btnY2;
 
         if (hasPending) {
-            boolean mobileMode = ModHubClient.shouldUseCloseToApply();
-            double wave = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 240.0);
-            int glowAlpha = (int) (75 + wave * 110);
-            int baseAccent = mobileMode ? COLOR_CRIMSON : COLOR_CYAN;
-            int glowColor = (glowAlpha << 24) | (baseAccent & 0x00FFFFFF);
-            int fillColor = mobileMode
-                    ? blendColors(0xFFB91C1C, 0xFFEF4444, (float) (btnHover ? 0.85 : wave * 0.65))
-                    : blendColors(0xFF0284C7, COLOR_EMERALD, (float) (btnHover ? 0.85 : wave * 0.65));
-            int borderColor = mobileMode ? 0xFFFCA5A5 : 0xFF67E8F9;
+            double wave = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 260.0);
+            int glowAlpha = (int) (70 + wave * 95);
+            int glowColor = (glowAlpha << 24) | (COLOR_EMERALD & 0x00FFFFFF);
+            int fillColor = blendColors(COLOR_TEAL, COLOR_EMERALD, (float) (btnHover ? 0.9 : wave * 0.65));
 
             context.fill(btnX1 - 2, btnY1 - 2, btnX2 + 2, btnY2 + 2, glowColor);
-            drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, fillColor, borderColor);
+            drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, fillColor, COLOR_TEAL_LIGHT);
 
-            String label = "\u00A7l" + ModHubClient.getApplyActionLabel() + " (" + pending + ")";
-            String fitted = this.textRenderer.trimToWidth(label, Math.max(40, btnX2 - btnX1 - 8));
-            int lw = this.textRenderer.getWidth(fitted);
-            context.drawTextWithShadow(this.textRenderer, fitted, btnX1 + (btnX2 - btnX1 - lw) / 2, btnY1 + 10, COLOR_TEXT_PRIMARY);
+            String label = "\u00A7lClose to Apply";
+            int lw = this.textRenderer.getWidth(label);
+            context.drawTextWithShadow(this.textRenderer, label, btnX1 + (btnX2 - btnX1 - lw) / 2, btnY1 + 10, COLOR_TEXT_PRIMARY);
         } else {
             int fillColor = btnHover ? 0xFF263248 : 0xFF1A2333;
             drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, fillColor, btnHover ? COLOR_BORDER_HOVER : COLOR_BORDER);
@@ -694,7 +702,14 @@ public class ModHubScreen extends Screen {
     }
 
     private void renderInstalledTab(DrawContext context, int mouseX, int mouseY) {
+        InstalledModsManager mgr = ModHubClient.getInstalledModsManager();
+        int enabledCount = mgr.getEnabledModCount();
+        int disabledCount = mgr.getDisabledModCount();
         context.drawTextWithShadow(this.textRenderer, "\u00A7lInstalled Mods", contentX1, contentY1 + 4, COLOR_TEXT_PRIMARY);
+        String summaryText = disabledCount > 0
+                ? ("Enabled: " + enabledCount + " (" + disabledCount + " disabled)")
+                : ("Enabled: " + enabledCount);
+        context.drawTextWithShadow(this.textRenderer, summaryText, contentX1 + 96, contentY1 + 4, COLOR_EMERALD);
         String folderText = this.textRenderer.trimToWidth(
                 ModHubClient.getInstalledModsManager().getModsDir().toAbsolutePath().toString(),
                 Math.max(60, contentX2 - contentX1 - 102)
@@ -850,130 +865,58 @@ public class ModHubScreen extends Screen {
                 this.textRenderer.trimToWidth("Config File: " + ModHubConfig.getConfigPath().toAbsolutePath(), maxW),
                 innerX, infoY + 14, COLOR_TEXT_SECONDARY
         );
-        context.drawTextWithShadow(
-                this.textRenderer,
-                "Environment: " + PlatformDetector.getPlatformLabel() + " (" + ModHubClient.getApplyActionLabel() + ")",
-                innerX, infoY + 28, COLOR_TEXT_SECONDARY
-        );
-
         if (!settingsFeedback.isEmpty()) {
-            context.drawTextWithShadow(this.textRenderer, settingsFeedback, innerX, infoY + 46, COLOR_EMERALD);
+            context.drawTextWithShadow(this.textRenderer, settingsFeedback, innerX, infoY + 34, COLOR_EMERALD);
         }
     }
 
-    private int[] getFooterActionButtonBounds() {
-        int footerX2 = shellX2 - 1;
-        int footerY1 = shellY2 - FOOTER_HEIGHT;
-        int footerY2 = shellY2 - 1;
-        String label = ModHubClient.getApplyActionLabel();
-        int btnW = Math.max(108, this.textRenderer.getWidth("\u00A7l" + label) + 20);
-        int btnX2 = footerX2 - 8;
-        int btnX1 = btnX2 - btnW;
-        int btnY1 = footerY1 + 4;
-        int btnY2 = footerY2 - 4;
-        return new int[]{btnX1, btnY1, btnX2, btnY2};
-    }
-
-    private boolean isMouseOverFooterActionButton(double mouseX, double mouseY) {
-        if (!ModHubClient.hasPendingChanges()) {
-            return false;
-        }
-        int[] b = getFooterActionButtonBounds();
-        return mouseX >= b[0] && mouseX <= b[2] && mouseY >= b[1] && mouseY <= b[3];
-    }
-
-    private boolean isMouseOverSidebarApplyButton(double mouseX, double mouseY) {
-        if (!ModHubClient.hasPendingChanges()) {
-            return false;
-        }
-        int sbX1 = shellX1 + 1;
-        int sbX2 = shellX1 + SIDEBAR_WIDTH;
-        int sbY2 = shellY2 - 1;
-        int btnX1 = sbX1 + 10;
-        int btnX2 = sbX2 - 10;
-        int btnY2 = sbY2 - 10;
-        int btnY1 = btnY2 - 28;
-        return mouseX >= btnX1 && mouseX <= btnX2 && mouseY >= btnY1 && mouseY <= btnY2;
-    }
-
-    private void renderFooter(DrawContext context, int mouseX, int mouseY) {
+    private void renderFooter(DrawContext context) {
         int footerX1 = shellX1 + SIDEBAR_WIDTH + 1;
-        int footerY1 = shellY2 - FOOTER_HEIGHT;
         int footerX2 = shellX2 - 1;
-        int footerY2 = shellY2 - 1;
+        int footerTop = this.footerY - 5;
+        int footerBottom = shellY2 - 1;
 
-        context.fill(footerX1, footerY1, footerX2, footerY2, 0xEE0B101D);
-        context.fill(footerX1, footerY1, footerX2, footerY1 + 1, COLOR_BORDER);
-
-        boolean hasPending = ModHubClient.hasPendingChanges();
-        int rightEdge = footerX2 - 10;
-
-        if (hasPending) {
-            int[] b = getFooterActionButtonBounds();
-            rightEdge = b[0] - 10;
-            boolean hovered = mouseX >= b[0] && mouseX <= b[2] && mouseY >= b[1] && mouseY <= b[3];
-            boolean mobileMode = ModHubClient.shouldUseCloseToApply();
-            double wave = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 240.0);
-            int glowAlpha = (int) (70 + wave * 105);
-            int accent = mobileMode ? COLOR_CRIMSON : COLOR_CYAN;
-            int glowColor = (glowAlpha << 24) | (accent & 0x00FFFFFF);
-            int fillColor = mobileMode
-                    ? blendColors(0xFFB91C1C, 0xFFEF4444, (float) (hovered ? 0.9 : wave * 0.6))
-                    : blendColors(0xFF0284C7, COLOR_EMERALD, (float) (hovered ? 0.9 : wave * 0.6));
-            int borderColor = mobileMode ? 0xFFFCA5A5 : 0xFF67E8F9;
-
-            context.fill(b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1, glowColor);
-            drawRoundedPanel(context, b[0], b[1], b[2], b[3], fillColor, borderColor);
-
-            String label = "\u00A7l" + ModHubClient.getApplyActionLabel();
-            int lw = this.textRenderer.getWidth(label);
-            context.drawTextWithShadow(
-                    this.textRenderer,
-                    label,
-                    b[0] + (b[2] - b[0] - lw) / 2,
-                    b[1] + (b[3] - b[1] - 8) / 2,
-                    COLOR_TEXT_PRIMARY
-            );
-        }
+        context.fill(footerX1, footerTop, footerX2, footerBottom, 0xEE0B101D);
+        context.fill(footerX1, footerTop, footerX2, footerTop + 1, COLOR_BORDER);
 
         ModInstaller installer = ModHubClient.getModInstaller();
-        String status = installer.getStatusMessage();
-        int statusMaxW = Math.max(60, rightEdge - (footerX1 + 10));
+        String status;
+        int textColor = COLOR_TEXT_PRIMARY;
+        if (installer.isBusy()) {
+            status = installer.getActiveDownloadFooterText();
+            textColor = COLOR_TEAL_LIGHT;
+        } else {
+            status = installer.getStatusMessage();
+            if (status == null || status.isEmpty()) {
+                status = ModHubClient.hasPendingChanges()
+                        ? ModHubClient.PENDING_CHANGES_HINT
+                        : ("Found " + formatCountWithCommas(totalBrowseHits) + " mod(s) for 1.21.11 Fabric.");
+            }
+            if (ModHubClient.PENDING_CHANGES_HINT.equals(status)) {
+                textColor = COLOR_TEAL_LIGHT;
+            }
+        }
+
+        int statusMaxW = Math.max(60, footerX2 - footerX1 - 20);
         context.drawTextWithShadow(
                 this.textRenderer,
                 this.textRenderer.trimToWidth(status, statusMaxW),
-                footerX1 + 10, footerY1 + 5, COLOR_TEXT_PRIMARY
+                footerX1 + 10, this.footerY, textColor
         );
-
-        int barX1 = footerX1 + 10;
-        int barX2 = Math.max(barX1 + 20, rightEdge);
-        int barY1 = footerY1 + 18;
-        int barY2 = footerY1 + 23;
-        context.fill(barX1, barY1, barX2, barY2, 0xFF1E293B);
-
-        if (installer.isBusy() || installer.getProgress() > 0.0f) {
-            float pct = Math.max(0.0f, Math.min(1.0f, installer.getProgress()));
-            int fillX2 = barX1 + Math.round((barX2 - barX1) * pct);
-            drawHorizontalGradient(context, barX1, barY1, fillX2, barY2, COLOR_CYAN, COLOR_EMERALD);
-        }
     }
 
-    private void renderApplyButtonTooltipIfHovered(DrawContext context, int mouseX, int mouseY) {
-        if (!isMouseOverFooterActionButton(mouseX, mouseY) && !isMouseOverSidebarApplyButton(mouseX, mouseY)) {
-            return;
+    private static String formatCompactCount(int count) {
+        if (count >= 1_000_000) {
+            return String.format(Locale.ROOT, "%.1fM", count / 1_000_000.0);
         }
-        String hint = ModHubClient.getApplyActionTooltip();
-        int padX = 8;
-        int padY = 5;
-        int maxTipW = Math.min(340, this.width - 24);
-        String trimmed = this.textRenderer.trimToWidth(hint, maxTipW - padX * 2);
-        int tipW = this.textRenderer.getWidth(trimmed) + padX * 2;
-        int tipH = 10 + padY * 2;
-        int tipX = Math.max(10, Math.min(this.width - tipW - 10, mouseX - tipW / 2));
-        int tipY = Math.max(10, mouseY - tipH - 10);
+        if (count >= 1_000) {
+            return String.format(Locale.ROOT, "%.1fK", count / 1_000.0);
+        }
+        return String.valueOf(count);
+    }
 
-        drawRoundedPanel(context, tipX, tipY, tipX + tipW, tipY + tipH, 0xF50B1120, COLOR_BORDER_HOVER);
-        context.drawTextWithShadow(this.textRenderer, trimmed, tipX + padX, tipY + padY + 1, COLOR_TEXT_HINT);
+    private static String formatCountWithCommas(int count) {
+        return String.format(Locale.ROOT, "%,d", count);
     }
 
     private void renderIconOrMonogram(DrawContext context, Identifier iconId, String title, int x, int y, int size) {
@@ -1087,10 +1030,6 @@ public class ModHubScreen extends Screen {
         if (click.button() == 0) {
             double mouseX = click.x();
             double mouseY = click.y();
-            if (isMouseOverFooterActionButton(mouseX, mouseY)) {
-                ModHubClient.applyPendingChanges();
-                return true;
-            }
             if (handleSidebarClick(mouseX, mouseY)) {
                 return true;
             }
@@ -1225,7 +1164,7 @@ public class ModHubScreen extends Screen {
         int btnY1 = btnY2 - 28;
         if (mouseX >= btnX1 && mouseX <= btnX2 && mouseY >= btnY1 && mouseY <= btnY2) {
             if (ModHubClient.hasPendingChanges()) {
-                ModHubClient.applyPendingChanges();
+                ModHubClient.scheduleCleanExit();
             } else {
                 this.close();
             }
@@ -1319,9 +1258,7 @@ public class ModHubScreen extends Screen {
                 if (error != null) {
                     ModHubClient.getModInstaller().setStatusMessage(error);
                 } else {
-                    ModHubClient.getModInstaller().setStatusMessage(
-                            (mod.isEnabled() ? "Disabled " : "Enabled ") + mod.getDisplayName() + ". Click " + ModHubClient.getApplyActionLabel() + "."
-                    );
+                    ModHubClient.getModInstaller().setStatusMessage(ModHubClient.PENDING_CHANGES_HINT);
                 }
                 return true;
             }
@@ -1332,9 +1269,7 @@ public class ModHubScreen extends Screen {
                 if (error != null) {
                     ModHubClient.getModInstaller().setStatusMessage(error);
                 } else {
-                    ModHubClient.getModInstaller().setStatusMessage(
-                            "Deleted " + mod.getFileName() + ". Click " + ModHubClient.getApplyActionLabel() + "."
-                    );
+                    ModHubClient.getModInstaller().setStatusMessage(ModHubClient.PENDING_CHANGES_HINT);
                 }
                 return true;
             }
@@ -1400,10 +1335,12 @@ public class ModHubScreen extends Screen {
 
     private static final class SearchOutcome {
         final List<ModEntry> results;
+        final int totalHits;
         final List<String> errors;
 
-        SearchOutcome(List<ModEntry> results, List<String> errors) {
+        SearchOutcome(List<ModEntry> results, int totalHits, List<String> errors) {
             this.results = results;
+            this.totalHits = totalHits;
             this.errors = errors;
         }
     }

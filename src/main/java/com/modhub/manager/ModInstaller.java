@@ -48,6 +48,8 @@ public class ModInstaller {
 
     private volatile boolean busy = false;
     private volatile float progress = 0.0f;
+    private volatile String activeDownloadName = "";
+    private volatile int activeDownloadPercent = 0;
     private volatile String statusMessage = "Ready. Search Modrinth & CurseForge for 1.21.11 Fabric mods.";
 
     public ModInstaller(InstalledModsManager installedModsManager) {
@@ -67,12 +69,34 @@ public class ModInstaller {
         return progress;
     }
 
+    public int getActiveInstallCount() {
+        return activeInstallKeys.size();
+    }
+
     public String getStatusMessage() {
         return statusMessage;
     }
 
     public void setStatusMessage(String message) {
         this.statusMessage = message == null ? "" : message;
+    }
+
+    /**
+     * Returns dynamic footer text while one or more downloads are active:
+     * "Downloading <ModName> (<Percent>%)..." or
+     * "Downloading <ModName> (<Percent>%) • <N> in queue..."
+     */
+    public String getActiveDownloadFooterText() {
+        if (!busy) {
+            return "";
+        }
+        String name = (activeDownloadName == null || activeDownloadName.isEmpty()) ? "mod" : activeDownloadName;
+        int pct = Math.max(0, Math.min(100, activeDownloadPercent));
+        int queued = Math.max(0, activeInstallKeys.size() - 1);
+        if (queued > 0) {
+            return "Downloading " + name + " (" + pct + "%) \u2022 " + queued + " in queue...";
+        }
+        return "Downloading " + name + " (" + pct + "%)...";
     }
 
     public boolean isInstalling(ModEntry entry) {
@@ -108,6 +132,8 @@ public class ModInstaller {
         return CompletableFuture.supplyAsync(() -> {
             busy = true;
             progress = 0.0f;
+            activeDownloadName = entry.getTitle();
+            activeDownloadPercent = 0;
             int downloadedCount = 0;
             try {
                 installedModsManager.scanMods();
@@ -122,10 +148,10 @@ public class ModInstaller {
 
                 installedModsManager.scanMods();
                 progress = 1.0f;
+                activeDownloadPercent = 100;
                 if (downloadedCount > 0) {
-                    statusMessage = "Installed " + entry.getTitle()
-                            + (downloadedCount > 1 ? " (+ " + (downloadedCount - 1) + " deps)" : "")
-                            + ". Click " + ModHubClient.getApplyActionLabel() + "!";
+                    ModHubClient.markPendingChanges();
+                    statusMessage = ModHubClient.PENDING_CHANGES_HINT;
                 } else {
                     statusMessage = entry.getTitle() + " is already installed in /mods.";
                 }
@@ -139,6 +165,8 @@ public class ModInstaller {
                 busy = !activeInstallKeys.isEmpty();
                 if (!busy) {
                     progress = 0.0f;
+                    activeDownloadName = "";
+                    activeDownloadPercent = 0;
                 }
             }
         }, executor);
@@ -162,12 +190,15 @@ public class ModInstaller {
         if (projectId != null && !projectId.isEmpty()) {
             String mappedModId = MODRINTH_ID_TO_MOD_ID.get(projectId);
             if (mappedModId != null && installedModsManager.isModIdPresent(mappedModId)) {
-                statusMessage = "Skipping installed dependency: " + mappedModId;
                 return 0;
             }
         }
 
-        statusMessage = "Resolving " + (displayHint != null ? displayHint : projectId) + " (Modrinth 1.21.11)...";
+        String label = (displayHint != null && !displayHint.isEmpty()) ? displayHint : projectId;
+        activeDownloadName = label;
+        activeDownloadPercent = 0;
+        statusMessage = "Resolving " + label + " (Modrinth 1.21.11)...";
+
         ModrinthApi.VersionDownload version;
         if (versionId != null && !versionId.isEmpty()) {
             version = ModrinthApi.getVersionById(versionId);
@@ -192,8 +223,8 @@ public class ModInstaller {
 
         int count = 0;
         if (!installedModsManager.isFileNamePresent(version.fileName)) {
-            downloadJarWithProgress(version.downloadUrl, version.fileName, null);
-            ModHubClient.incrementPendingChanges();
+            downloadJarWithProgress(version.downloadUrl, version.fileName, label, null);
+            ModHubClient.markPendingChanges();
             installedModsManager.scanMods();
             count++;
         }
@@ -223,11 +254,14 @@ public class ModInstaller {
 
         String mappedModId = CURSEFORGE_ID_TO_MOD_ID.get(modId);
         if (mappedModId != null && installedModsManager.isModIdPresent(mappedModId)) {
-            statusMessage = "Skipping installed dependency: " + mappedModId;
             return 0;
         }
 
-        statusMessage = "Resolving " + (displayHint != null ? displayHint : ("CF#" + modId)) + " (1.21.11)...";
+        String label = (displayHint != null && !displayHint.isEmpty()) ? displayHint : ("CF#" + modId);
+        activeDownloadName = label;
+        activeDownloadPercent = 0;
+        statusMessage = "Resolving " + label + " (1.21.11)...";
+
         CurseForgeApi.FileDownload file = CurseForgeApi.getLatestFileForTarget(modId, apiKey);
         if (file == null) {
             if (depth == 0) {
@@ -239,8 +273,8 @@ public class ModInstaller {
 
         int count = 0;
         if (!installedModsManager.isFileNamePresent(file.fileName)) {
-            downloadJarWithProgress(file.downloadUrl, file.fileName, CurseForgeApi.downloadHeaders(apiKey));
-            ModHubClient.incrementPendingChanges();
+            downloadJarWithProgress(file.downloadUrl, file.fileName, label, CurseForgeApi.downloadHeaders(apiKey));
+            ModHubClient.markPendingChanges();
             installedModsManager.scanMods();
             count++;
         }
@@ -255,20 +289,27 @@ public class ModInstaller {
         return count;
     }
 
-    private void downloadJarWithProgress(String url, final String fileName, Map<String, String> headers) throws IOException {
+    private void downloadJarWithProgress(
+            String url,
+            final String fileName,
+            final String displayName,
+            Map<String, String> headers
+    ) throws IOException {
         Path target = installedModsManager.getModsDir().resolve(fileName);
-        statusMessage = "Downloading " + fileName + "...";
+        activeDownloadName = (displayName != null && !displayName.isEmpty()) ? displayName : fileName;
+        activeDownloadPercent = 0;
         progress = 0.05f;
+        statusMessage = getActiveDownloadFooterText();
 
         HttpClientUtil.downloadFile(url, target, headers, (downloadedBytes, totalBytes) -> {
             if (totalBytes > 0L) {
                 progress = Math.min(1.0f, (float) downloadedBytes / (float) totalBytes);
-                int pct = Math.round(progress * 100.0f);
-                statusMessage = "Downloading " + fileName + " (" + pct + "%)";
+                activeDownloadPercent = Math.round(progress * 100.0f);
             } else {
                 progress = 0.5f;
-                statusMessage = "Downloading " + fileName + " (" + (downloadedBytes / 1024L) + " KB)";
+                activeDownloadPercent = 50;
             }
+            statusMessage = getActiveDownloadFooterText();
         });
     }
 

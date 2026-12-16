@@ -16,6 +16,16 @@ public final class ModrinthApi {
     private static final String BASE_URL = "https://api.modrinth.com/v2";
     private static final String TARGET_MC_VERSION = "1.21.11";
 
+    public static final class SearchResultPage {
+        public final List<ModEntry> mods;
+        public final int totalHits;
+
+        public SearchResultPage(List<ModEntry> mods, int totalHits) {
+            this.mods = Collections.unmodifiableList(mods);
+            this.totalHits = Math.max(mods.size(), totalHits);
+        }
+    }
+
     public static final class DependencyRef {
         public final String projectId;
         public final String versionId;
@@ -54,7 +64,7 @@ public final class ModrinthApi {
     private ModrinthApi() {
     }
 
-    public static List<ModEntry> searchMods(String query, ModCategory category, int limit) throws IOException {
+    public static SearchResultPage searchMods(String query, ModCategory category, int limit) throws IOException {
         StringBuilder facets = new StringBuilder();
         facets.append("[[\"versions:").append(TARGET_MC_VERSION).append("\"],[\"categories:fabric\"],[\"project_type:mod\"]");
 
@@ -80,10 +90,11 @@ public final class ModrinthApi {
 
         JsonElement root = HttpClientUtil.getJson(url.toString(), null);
         if (root == null || !root.isJsonObject()) {
-            return Collections.emptyList();
+            return new SearchResultPage(Collections.emptyList(), 0);
         }
 
         JsonObject obj = root.getAsJsonObject();
+        int totalHits = getInt(obj, "total_hits", 0);
         JsonArray hits = obj.has("hits") && obj.get("hits").isJsonArray()
                 ? obj.getAsJsonArray("hits")
                 : new JsonArray();
@@ -119,7 +130,7 @@ public final class ModrinthApi {
             ));
         }
 
-        return results;
+        return new SearchResultPage(results, totalHits);
     }
 
     public static VersionDownload getLatestVersionForTarget(String projectId) throws IOException {
@@ -258,6 +269,16 @@ public final class ModrinthApi {
     private static String getString(JsonObject obj, String key, String defaultVal) {
         if (obj.has(key) && !obj.get(key).isJsonNull() && obj.get(key).isJsonPrimitive()) {
             return obj.get(key).getAsString();
+        }
+        return defaultVal;
+    }
+
+    private static int getInt(JsonObject obj, String key, int defaultVal) {
+        if (obj.has(key) && !obj.get(key).isJsonNull() && obj.get(key).isJsonPrimitive()) {
+            try {
+                return obj.get(key).getAsInt();
+            } catch (NumberFormatException ignored) {
+            }
         }
         return defaultVal;
     }
