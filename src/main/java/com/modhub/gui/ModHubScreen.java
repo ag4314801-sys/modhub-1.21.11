@@ -62,10 +62,9 @@ public class ModHubScreen extends Screen {
     private static final int COLOR_TEXT_HINT = 0xFFFDE68A;
 
     private static final int SHELL_MARGIN = 6;
-    private static final int SIDEBAR_WIDTH = 148;
+    private static final int SCROLLBAR_RESERVE = 10;
     private static final int BROWSE_ROW_HEIGHT = 54;
     private static final int INSTALLED_ROW_HEIGHT = 52;
-    private static final int ICON_SIZE = 36;
     private static final double DRAG_THRESHOLD_PX = 6.0;
     private static final double WHEEL_SCROLL_STEP_PX = 24.0;
 
@@ -81,13 +80,15 @@ public class ModHubScreen extends Screen {
     private final Screen parent;
     private Tab activeTab = Tab.BROWSE;
 
-    // Layout bounds computed in init()
+    // Responsive layout bounds computed in init()
     private int shellX1;
     private int shellY1;
     private int shellX2;
     private int shellY2;
+    private int sidebarWidth;
     private int contentX1;
     private int contentX2;
+    private int contentWidth;
     private int contentY1;
     private int contentY2;
     private int footerY;
@@ -138,10 +139,12 @@ public class ModHubScreen extends Screen {
         this.shellX2 = this.width - SHELL_MARGIN;
         this.shellY2 = this.height - SHELL_MARGIN;
 
+        this.sidebarWidth = Math.max(96, Math.min(148, (int) (this.width * 0.25f)));
         this.footerY = this.height - 20;
-        this.contentX1 = shellX1 + SIDEBAR_WIDTH + 10;
-        this.contentX2 = shellX2 - 10;
-        this.contentY1 = shellY1 + 10;
+        this.contentX1 = this.sidebarWidth + 10;
+        this.contentX2 = this.width - 10;
+        this.contentWidth = Math.max(200, this.contentX2 - this.contentX1);
+        this.contentY1 = this.shellY1 + 10;
         this.contentY2 = this.footerY - 8;
 
         this.searchField = null;
@@ -169,65 +172,115 @@ public class ModHubScreen extends Screen {
 
     private void initBrowseWidgets() {
         int barY = contentY1 + 22;
-        int availW = Math.max(220, contentX2 - contentX1);
-        int searchBtnW = 54;
-        int sourceBtnW = 92;
-        int catBtnW = 104;
-        int fieldW = Math.max(80, availW - searchBtnW - sourceBtnW - catBtnW - 18);
+        int gap = 4;
+        boolean compact = this.contentWidth < 310;
+        int searchBtnW = compact ? 44 : 54;
+        int srcBtnW = compact ? 54 : 74;
+        int catBtnW = compact ? 54 : 74;
+        int searchBoxW = Math.max(70, this.contentWidth - searchBtnW - srcBtnW - catBtnW - (gap * 3));
+
+        String rawPlaceholder = "Search 1.21.11 Fabric mods...";
+        String trimmedPlaceholder = this.textRenderer.trimToWidth(rawPlaceholder, Math.max(20, searchBoxW - 10));
 
         this.searchField = new TextFieldWidget(
                 this.textRenderer,
-                contentX1, barY, fieldW, 20,
+                contentX1, barY, searchBoxW, 20,
                 Text.literal("Search mods")
         );
         this.searchField.setMaxLength(120);
         this.searchField.setText(this.searchQuery);
-        this.searchField.setSuggestion(this.searchQuery.isEmpty() ? "Search 1.21.11 Fabric mods..." : "");
+        this.searchField.setSuggestion(this.searchQuery.isEmpty() ? trimmedPlaceholder : "");
         this.searchField.setChangedListener(text -> {
             this.searchQuery = text;
-            this.searchField.setSuggestion(text.isEmpty() ? "Search 1.21.11 Fabric mods..." : "");
+            this.searchField.setSuggestion(text.isEmpty() ? trimmedPlaceholder : "");
         });
         this.addDrawableChild(this.searchField);
 
-        int x = contentX1 + fieldW + 6;
+        int x = contentX1 + searchBoxW + gap;
         this.addDrawableChild(ButtonWidget.builder(Text.literal("Search"), btn -> performSearch())
                 .dimensions(x, barY, searchBtnW, 20)
                 .build());
 
-        x += searchBtnW + 6;
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("Src: " + selectedSource.getLabel()), btn -> {
+        x += searchBtnW + gap;
+        this.addDrawableChild(ButtonWidget.builder(Text.literal(formatSourceButtonLabel(compact, srcBtnW)), btn -> {
             selectedSource = selectedSource.next();
-            btn.setMessage(Text.literal("Src: " + selectedSource.getLabel()));
+            btn.setMessage(Text.literal(formatSourceButtonLabel(compact, srcBtnW)));
             browseScrollOffset = 0;
             performSearch();
-        }).dimensions(x, barY, sourceBtnW, 20).build());
+        }).dimensions(x, barY, srcBtnW, 20).build());
 
-        x += sourceBtnW + 6;
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("Cat: " + selectedCategory.getLabel()), btn -> {
+        x += srcBtnW + gap;
+        this.addDrawableChild(ButtonWidget.builder(Text.literal(formatCategoryButtonLabel(compact, catBtnW)), btn -> {
             selectedCategory = selectedCategory.next();
-            btn.setMessage(Text.literal("Cat: " + selectedCategory.getLabel()));
+            btn.setMessage(Text.literal(formatCategoryButtonLabel(compact, catBtnW)));
             browseScrollOffset = 0;
             performSearch();
         }).dimensions(x, barY, catBtnW, 20).build());
     }
 
+    private String formatSourceButtonLabel(boolean compact, int btnWidth) {
+        if (compact) {
+            if (selectedSource == ModSource.ALL) {
+                return "Src";
+            }
+            if (selectedSource == ModSource.MODRINTH) {
+                return "MR";
+            }
+            return "CF";
+        }
+        String full = "Src: " + selectedSource.getLabel();
+        if (this.textRenderer.getWidth(full) <= btnWidth - 8) {
+            return full;
+        }
+        if (selectedSource == ModSource.MODRINTH) {
+            return "Src: MR";
+        }
+        if (selectedSource == ModSource.CURSEFORGE) {
+            return "Src: CF";
+        }
+        return trimWithEllipsis(full, Math.max(24, btnWidth - 8));
+    }
+
+    private String formatCategoryButtonLabel(boolean compact, int btnWidth) {
+        if (compact) {
+            if (selectedCategory == ModCategory.ALL) {
+                return "Cat";
+            }
+            return trimWithEllipsis(selectedCategory.getLabel(), Math.max(24, btnWidth - 8));
+        }
+        String full = "Cat: " + selectedCategory.getLabel();
+        if (this.textRenderer.getWidth(full) <= btnWidth - 8) {
+            return full;
+        }
+        return trimWithEllipsis(full, Math.max(24, btnWidth - 8));
+    }
+
     private void initInstalledWidgets() {
         int barY = contentY1 + 22;
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("Refresh Mods"), btn -> {
+        int refreshBtnW = this.contentWidth < 310 ? 78 : 92;
+        String label = this.contentWidth < 310 ? "Refresh" : "Refresh Mods";
+        this.addDrawableChild(ButtonWidget.builder(Text.literal(label), btn -> {
             this.installedMods = ModHubClient.getInstalledModsManager().scanMods();
             this.installedScrollOffset = 0;
             syncToggleAnimationTargets();
             ModHubClient.getModInstaller().setStatusMessage(
                     "Scanned /mods: " + installedMods.size() + " mod file(s) found."
             );
-        }).dimensions(contentX1, barY, 92, 20).build());
+        }).dimensions(contentX1, barY, refreshBtnW, 20).build());
     }
 
     private void initSettingsWidgets() {
         ModHubConfig config = ModHubClient.getConfig();
-        int cardX = contentX1 + 12;
+        int cardX = contentX1 + 10;
         int y = contentY1 + 54;
-        int fieldW = Math.min(310, Math.max(120, (contentX2 - contentX1) - 160));
+        int innerW = Math.max(180, this.contentWidth - 20);
+        int gap = 4;
+        boolean compact = this.contentWidth < 310;
+        int saveBtnW = compact ? 44 : 56;
+        int clearBtnW = compact ? 44 : 52;
+        int fieldW = Math.min(310, Math.max(76, innerW - saveBtnW - clearBtnW - (gap * 2)));
+
+        String trimmedApiHint = this.textRenderer.trimToWidth("Paste CurseForge API key...", Math.max(20, fieldW - 10));
 
         this.apiKeyField = new TextFieldWidget(
                 this.textRenderer,
@@ -236,9 +289,9 @@ public class ModHubScreen extends Screen {
         );
         this.apiKeyField.setMaxLength(256);
         this.apiKeyField.setText(config.getTrimmedCurseForgeApiKey());
-        this.apiKeyField.setSuggestion(config.hasCurseForgeApiKey() ? "" : "Paste CurseForge API key...");
+        this.apiKeyField.setSuggestion(config.hasCurseForgeApiKey() ? "" : trimmedApiHint);
         this.apiKeyField.setChangedListener(text ->
-                this.apiKeyField.setSuggestion(ModHubConfig.sanitizeApiKey(text).isEmpty() ? "Paste CurseForge API key..." : "")
+                this.apiKeyField.setSuggestion(ModHubConfig.sanitizeApiKey(text).isEmpty() ? trimmedApiHint : "")
         );
         this.addDrawableChild(this.apiKeyField);
 
@@ -251,7 +304,7 @@ public class ModHubScreen extends Screen {
                     ? "Saved CurseForge API key to config/modhub.json."
                     : "Cleared CurseForge API key (Modrinth-only mode).";
             ModHubClient.getModInstaller().setStatusMessage(this.settingsFeedback);
-        }).dimensions(cardX + fieldW + 8, y, 56, 20).build());
+        }).dimensions(cardX + fieldW + gap, y, saveBtnW, 20).build());
 
         this.addDrawableChild(ButtonWidget.builder(Text.literal("Clear"), btn -> {
             this.apiKeyField.setText("");
@@ -259,20 +312,33 @@ public class ModHubScreen extends Screen {
             config.save();
             this.settingsFeedback = "Cleared CurseForge API key.";
             ModHubClient.getModInstaller().setStatusMessage(this.settingsFeedback);
-        }).dimensions(cardX + fieldW + 70, y, 52, 20).build());
+        }).dimensions(cardX + fieldW + gap + saveBtnW + gap, y, clearBtnW, 20).build());
 
         int depY = y + 48;
+        int depBtnW = Math.min(224, innerW);
+        String depLabel = formatDepToggleLabel(config.autoDownloadDependencies, depBtnW);
         this.addDrawableChild(ButtonWidget.builder(
-                Text.literal("Auto-Download Dependencies: " + (config.autoDownloadDependencies ? "ON" : "OFF")),
+                Text.literal(depLabel),
                 btn -> {
                     config.autoDownloadDependencies = !config.autoDownloadDependencies;
                     config.save();
-                    btn.setMessage(Text.literal(
-                            "Auto-Download Dependencies: " + (config.autoDownloadDependencies ? "ON" : "OFF")
-                    ));
+                    btn.setMessage(Text.literal(formatDepToggleLabel(config.autoDownloadDependencies, depBtnW)));
                     this.settingsFeedback = "Saved dependency setting.";
                 }
-        ).dimensions(cardX, depY, 224, 20).build());
+        ).dimensions(cardX, depY, depBtnW, 20).build());
+    }
+
+    private String formatDepToggleLabel(boolean enabled, int btnW) {
+        String state = enabled ? "ON" : "OFF";
+        String full = "Auto-Download Dependencies: " + state;
+        if (this.textRenderer.getWidth(full) <= btnW - 10) {
+            return full;
+        }
+        String medium = "Auto-Dependencies: " + state;
+        if (this.textRenderer.getWidth(medium) <= btnW - 10) {
+            return medium;
+        }
+        return "Auto-Deps: " + state;
     }
 
     private void switchTab(Tab target) {
@@ -436,28 +502,43 @@ public class ModHubScreen extends Screen {
     private void renderSidebar(DrawContext context, int mouseX, int mouseY) {
         int sbX1 = shellX1 + 1;
         int sbY1 = shellY1 + 4;
-        int sbX2 = shellX1 + SIDEBAR_WIDTH;
+        int sbX2 = this.sidebarWidth;
         int sbY2 = shellY2 - 1;
+        int sbInnerW = Math.max(60, sbX2 - sbX1);
+        boolean compactSidebar = this.sidebarWidth < 132;
 
         context.fill(sbX1, sbY1, sbX2, sbY2, COLOR_SIDEBAR_BG);
         context.fill(sbX2, sbY1, sbX2 + 1, sbY2, COLOR_BORDER);
 
-        context.drawTextWithShadow(this.textRenderer, "\u00A7lMODHUB", sbX1 + 12, sbY1 + 12, COLOR_TEXT_PRIMARY);
-        int pillX1 = sbX1 + 64;
-        int pillY1 = sbY1 + 10;
-        drawRoundedPanel(context, pillX1, pillY1, pillX1 + 44, pillY1 + 12, 0x3306B6D4, 0x8806B6D4);
-        context.drawTextWithShadow(this.textRenderer, "1.21.11", pillX1 + 4, pillY1 + 2, 0xFF67E8F9);
-        context.drawTextWithShadow(this.textRenderer, "Fabric Client Store", sbX1 + 12, sbY1 + 25, COLOR_TEXT_SECONDARY);
+        int brandX = sbX1 + 8;
+        String brandText = "\u00A7lMODHUB";
+        context.drawTextWithShadow(this.textRenderer, brandText, brandX, sbY1 + 12, COLOR_TEXT_PRIMARY);
+        int pillX1 = brandX + this.textRenderer.getWidth(brandText) + 4;
+        int verPillW = this.textRenderer.getWidth("1.21.11") + 8;
+        if (pillX1 + verPillW <= sbX2 - 6) {
+            int pillY1 = sbY1 + 10;
+            drawRoundedPanel(context, pillX1, pillY1, pillX1 + verPillW, pillY1 + 12, 0x3306B6D4, 0x8806B6D4);
+            context.drawTextWithShadow(this.textRenderer, "1.21.11", pillX1 + 4, pillY1 + 2, 0xFF67E8F9);
+        }
 
-        context.fill(sbX1 + 10, sbY1 + 39, sbX2 - 10, sbY1 + 40, COLOR_BORDER);
+        String subBrand = compactSidebar ? "1.21.11 Fabric" : "Fabric Client Store";
+        context.drawTextWithShadow(
+                this.textRenderer,
+                trimWithEllipsis(subBrand, Math.max(30, sbInnerW - 14)),
+                brandX, sbY1 + 25, COLOR_TEXT_SECONDARY
+        );
 
+        context.fill(sbX1 + 6, sbY1 + 39, sbX2 - 6, sbY1 + 40, COLOR_BORDER);
+
+        int tabX1 = sbX1 + 6;
+        int tabX2 = sbX2 - 6;
         int tabStartY = sbY1 + 48;
         int tabH = 28;
         int tabGap = 6;
 
         renderSidebarTab(
-                context, sbX1 + 8, tabStartY, sbX2 - 8, tabStartY + tabH,
-                "Discover Store",
+                context, tabX1, tabStartY, tabX2, tabStartY + tabH,
+                compactSidebar ? "Discover" : "Discover Store",
                 totalBrowseHits > 0 ? formatCompactCount(totalBrowseHits) : "",
                 COLOR_CYAN,
                 activeTab == Tab.BROWSE,
@@ -467,8 +548,8 @@ public class ModHubScreen extends Screen {
         int tab2Y = tabStartY + tabH + tabGap;
         int enabledCount = ModHubClient.getInstalledModsManager().getEnabledModCount();
         renderSidebarTab(
-                context, sbX1 + 8, tab2Y, sbX2 - 8, tab2Y + tabH,
-                "Installed Mods",
+                context, tabX1, tab2Y, tabX2, tab2Y + tabH,
+                compactSidebar ? "Installed" : "Installed Mods",
                 String.valueOf(enabledCount),
                 COLOR_EMERALD,
                 activeTab == Tab.INSTALLED,
@@ -478,16 +559,17 @@ public class ModHubScreen extends Screen {
         int tab3Y = tab2Y + tabH + tabGap;
         boolean hasCfKey = ModHubClient.getConfig().hasCurseForgeApiKey();
         renderSidebarTab(
-                context, sbX1 + 8, tab3Y, sbX2 - 8, tab3Y + tabH,
-                "Settings & API",
+                context, tabX1, tab3Y, tabX2, tab3Y + tabH,
+                compactSidebar ? "Settings" : "Settings & API",
                 hasCfKey ? "CF" : "MR",
                 hasCfKey ? COLOR_AMBER : COLOR_SLATE_MUTED,
                 activeTab == Tab.SETTINGS,
                 mouseX, mouseY
         );
 
-        int btnX1 = sbX1 + 10;
-        int btnX2 = sbX2 - 10;
+        int btnX1 = sbX1 + 6;
+        int btnX2 = sbX2 - 6;
+        int btnW = Math.max(40, btnX2 - btnX1);
         int btnY2 = sbY2 - 10;
         int btnY1 = btnY2 - 28;
         boolean hasPending = ModHubClient.hasPendingChanges();
@@ -502,15 +584,15 @@ public class ModHubScreen extends Screen {
             context.fill(btnX1 - 2, btnY1 - 2, btnX2 + 2, btnY2 + 2, glowColor);
             drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, fillColor, COLOR_TEAL_LIGHT);
 
-            String label = "\u00A7lClose to Apply";
+            String label = "\u00A7l" + trimWithEllipsis("Close to Apply", Math.max(24, btnW - 8));
             int lw = this.textRenderer.getWidth(label);
-            context.drawTextWithShadow(this.textRenderer, label, btnX1 + (btnX2 - btnX1 - lw) / 2, btnY1 + 10, COLOR_TEXT_PRIMARY);
+            context.drawTextWithShadow(this.textRenderer, label, btnX1 + (btnW - lw) / 2, btnY1 + 10, COLOR_TEXT_PRIMARY);
         } else {
             int fillColor = btnHover ? 0xFF263248 : 0xFF1A2333;
             drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, fillColor, btnHover ? COLOR_BORDER_HOVER : COLOR_BORDER);
-            String label = "Close ModHub";
+            String label = trimWithEllipsis("Close ModHub", Math.max(24, btnW - 8));
             int lw = this.textRenderer.getWidth(label);
-            context.drawTextWithShadow(this.textRenderer, label, btnX1 + (btnX2 - btnX1 - lw) / 2, btnY1 + 10, COLOR_TEXT_SECONDARY);
+            context.drawTextWithShadow(this.textRenderer, label, btnX1 + (btnW - lw) / 2, btnY1 + 10, COLOR_TEXT_SECONDARY);
         }
     }
 
@@ -535,30 +617,41 @@ public class ModHubScreen extends Screen {
             context.fillGradient(x1, y1 + 3, x1 + 3, y2 - 3, COLOR_CYAN, COLOR_INDIGO);
         }
 
-        int textColor = active ? COLOR_TEXT_PRIMARY : (hovered ? 0xFFE2E8F0 : COLOR_TEXT_SECONDARY);
-        context.drawTextWithShadow(this.textRenderer, label, x1 + 10, y1 + 10, textColor);
-
+        int badgeRightLimit = x2 - 6;
         if (badge != null && !badge.isEmpty()) {
-            int bw = Math.max(18, this.textRenderer.getWidth(badge) + 8);
-            int bx2 = x2 - 6;
+            int bw = Math.max(16, this.textRenderer.getWidth(badge) + 6);
+            int bx2 = x2 - 4;
             int bx1 = bx2 - bw;
-            int by1 = y1 + 7;
-            int by2 = y2 - 7;
-            int pillBg = (0x33 << 24) | (badgeColor & 0x00FFFFFF);
-            int pillBorder = (0xAA << 24) | (badgeColor & 0x00FFFFFF);
-            drawRoundedPanel(context, bx1, by1, bx2, by2, pillBg, pillBorder);
-            int tw = this.textRenderer.getWidth(badge);
-            context.drawTextWithShadow(this.textRenderer, badge, bx1 + (bw - tw) / 2, by1 + 3, COLOR_TEXT_PRIMARY);
+            if (bx1 > x1 + 38) {
+                int by1 = y1 + 7;
+                int by2 = y2 - 7;
+                int pillBg = (0x33 << 24) | (badgeColor & 0x00FFFFFF);
+                int pillBorder = (0xAA << 24) | (badgeColor & 0x00FFFFFF);
+                drawRoundedPanel(context, bx1, by1, bx2, by2, pillBg, pillBorder);
+                int tw = this.textRenderer.getWidth(badge);
+                context.drawTextWithShadow(this.textRenderer, badge, bx1 + (bw - tw) / 2, by1 + 3, COLOR_TEXT_PRIMARY);
+                badgeRightLimit = bx1 - 4;
+            }
         }
+
+        int labelX = x1 + 7;
+        int maxLabelW = Math.max(20, badgeRightLimit - labelX);
+        int textColor = active ? COLOR_TEXT_PRIMARY : (hovered ? 0xFFE2E8F0 : COLOR_TEXT_SECONDARY);
+        context.drawTextWithShadow(this.textRenderer, trimWithEllipsis(label, maxLabelW), labelX, y1 + 10, textColor);
     }
 
     private void renderBrowseTab(DrawContext context, int mouseX, int mouseY) {
-        context.drawTextWithShadow(this.textRenderer, "\u00A7lDiscover Store", contentX1, contentY1 + 4, COLOR_TEXT_PRIMARY);
-        context.drawTextWithShadow(
-                this.textRenderer,
-                "Modrinth v2 + CurseForge Core v1",
-                contentX1 + 92, contentY1 + 4, COLOR_TEXT_SECONDARY
-        );
+        String tabTitle = "\u00A7lDiscover Store";
+        context.drawTextWithShadow(this.textRenderer, tabTitle, contentX1, contentY1 + 4, COLOR_TEXT_PRIMARY);
+        int subtitleX = contentX1 + this.textRenderer.getWidth(tabTitle) + 8;
+        int maxSubtitleWidth = contentX2 - subtitleX;
+        if (maxSubtitleWidth > 30) {
+            context.drawTextWithShadow(
+                    this.textRenderer,
+                    trimWithEllipsis("Modrinth v2 + CurseForge Core v1", maxSubtitleWidth),
+                    subtitleX, contentY1 + 4, COLOR_TEXT_SECONDARY
+            );
+        }
 
         boolean showCfHint = !ModHubClient.getConfig().hasCurseForgeApiKey()
                 && (selectedSource == ModSource.ALL || selectedSource == ModSource.CURSEFORGE);
@@ -567,9 +660,9 @@ public class ModHubScreen extends Screen {
             int hintTop = contentY1 + 48;
             drawRoundedPanel(context, contentX1, hintTop, contentX2, hintTop + 18, 0xCC292012, 0x88F59E0B);
             context.fill(contentX1 + 1, hintTop + 2, contentX1 + 4, hintTop + 16, COLOR_AMBER);
-            String hint = this.textRenderer.trimToWidth(
+            String hint = trimWithEllipsis(
                     "CurseForge API key not set — showing Modrinth results. Add a free key in Settings & API.",
-                    Math.max(40, contentX2 - contentX1 - 16)
+                    Math.max(40, contentWidth - 16)
             );
             context.drawTextWithShadow(this.textRenderer, hint, contentX1 + 10, hintTop + 5, COLOR_TEXT_HINT);
         }
@@ -579,7 +672,11 @@ public class ModHubScreen extends Screen {
         drawRoundedPanel(context, contentX1, listTop, contentX2, listBottom, 0x88090D16, COLOR_BORDER);
 
         if (isSearching) {
-            context.drawTextWithShadow(this.textRenderer, "Searching Modrinth & CurseForge...", contentX1 + 14, listTop + 16, COLOR_TEXT_SECONDARY);
+            context.drawTextWithShadow(
+                    this.textRenderer,
+                    trimWithEllipsis("Searching Modrinth & CurseForge...", Math.max(40, contentWidth - 24)),
+                    contentX1 + 14, listTop + 16, COLOR_TEXT_SECONDARY
+            );
             return;
         }
 
@@ -589,7 +686,7 @@ public class ModHubScreen extends Screen {
                     : "No matching 1.21.11 Fabric mods found. Try a different search or filter.";
             context.drawTextWithShadow(
                     this.textRenderer,
-                    this.textRenderer.trimToWidth(emptyMsg, Math.max(40, contentX2 - contentX1 - 24)),
+                    trimWithEllipsis(emptyMsg, Math.max(40, contentWidth - 24)),
                     contentX1 + 14, listTop + 16, COLOR_TEXT_SECONDARY
             );
             return;
@@ -599,12 +696,16 @@ public class ModHubScreen extends Screen {
         browseScrollOffset = Math.max(0, Math.min(maxScroll, browseScrollOffset));
 
         ModInstaller installer = ModHubClient.getModInstaller();
-        int rowX1 = contentX1 + 6;
-        int rowX2 = contentX2 - (maxScroll > 0 ? 14 : 6);
+        boolean compact = this.contentWidth < 310;
+        int cardX = contentX1 + 4;
+        int cardRight = Math.min(contentX2 - SCROLLBAR_RESERVE, cardX + Math.max(120, this.contentWidth - SCROLLBAR_RESERVE - 4));
+        int iconSize = compact ? 32 : 36;
+        int actionBtnW = compact ? 60 : 76;
+        int actionBtnH = 22;
         int viewportH = Math.max(1, listBottom - listTop - 6);
         int totalContentH = browseResults.size() * BROWSE_ROW_HEIGHT;
 
-        context.enableScissor(contentX1 + 1, listTop + 1, contentX2 - 1, listBottom - 1);
+        context.enableScissor(contentX1, listTop, contentX2, listBottom);
         for (int i = 0; i < browseResults.size(); i++) {
             int y1 = listTop + 4 + i * BROWSE_ROW_HEIGHT - browseScrollOffset;
             int y2 = y1 + BROWSE_ROW_HEIGHT - 5;
@@ -613,84 +714,83 @@ public class ModHubScreen extends Screen {
             }
 
             ModEntry entry = browseResults.get(i);
-            boolean hovered = !isDraggingList && mouseX >= rowX1 && mouseX <= rowX2
+            boolean hovered = !isDraggingList && mouseX >= cardX && mouseX <= cardRight
                     && mouseY >= Math.max(listTop, y1) && mouseY <= Math.min(listBottom, y2);
             drawRoundedPanel(
                     context,
-                    rowX1, y1, rowX2, y2,
+                    cardX, y1, cardRight, y2,
                     hovered ? COLOR_CARD_HOVER : COLOR_CARD_BG,
                     hovered ? COLOR_BORDER_HOVER : COLOR_BORDER
             );
 
-            int frameX = rowX1 + 6;
-            int frameY = y1 + (y2 - y1 - (ICON_SIZE + 4)) / 2;
-            drawRoundedPanel(context, frameX, frameY, frameX + ICON_SIZE + 4, frameY + ICON_SIZE + 4,
+            int frameX = cardX + 6;
+            int frameY = y1 + (y2 - y1 - (iconSize + 4)) / 2;
+            drawRoundedPanel(context, frameX, frameY, frameX + iconSize + 4, frameY + iconSize + 4,
                     COLOR_ICON_WELL, hovered ? 0xAA38BDF8 : COLOR_BORDER);
 
             Identifier iconId = ModIconCache.getOrLoadRemoteIcon(entry.getIconUrl());
-            renderIconOrMonogram(context, iconId, entry.getTitle(), frameX + 2, frameY + 2, ICON_SIZE);
+            renderIconOrMonogram(context, iconId, entry.getTitle(), frameX + 2, frameY + 2, iconSize);
 
-            int btnW = 78;
-            int btnH = 22;
-            int btnX1 = rowX2 - btnW - 8;
-            int btnY1 = y1 + (y2 - y1 - btnH) / 2;
-            int btnX2 = btnX1 + btnW;
-            int btnY2 = btnY1 + btnH;
+            int actionBtnX = cardRight - actionBtnW - 6;
+            int btnY1 = y1 + (y2 - y1 - actionBtnH) / 2;
+            int btnX2 = actionBtnX + actionBtnW;
+            int btnY2 = btnY1 + actionBtnH;
+
+            int textStartX = cardX + 8 + iconSize + 8;
+            int maxTextW = Math.max(40, actionBtnX - textStartX - 8);
 
             boolean isMr = entry.getSource() == ModSource.MODRINTH;
-            String sourceText = isMr ? "MODRINTH" : "CURSEFORGE";
+            String sourceText = compact ? (isMr ? "MR" : "CF") : (isMr ? "MODRINTH" : "CURSEFORGE");
             int sourceColor = isMr ? COLOR_EMERALD : COLOR_AMBER;
-            int pillW = this.textRenderer.getWidth(sourceText) + 10;
+            int pillW = this.textRenderer.getWidth(sourceText) + 8;
 
-            int textX = frameX + ICON_SIZE + 12;
-            int titleMaxW = Math.max(60, btnX1 - textX - pillW - 14);
-            String boldTitle = "\u00A7l" + this.textRenderer.trimToWidth(entry.getTitle(), titleMaxW);
-            context.drawTextWithShadow(this.textRenderer, boldTitle, textX, y1 + 7, COLOR_TEXT_PRIMARY);
+            int titleMaxW = Math.max(36, maxTextW - pillW - 6);
+            String boldTitle = "\u00A7l" + trimWithEllipsis(entry.getTitle(), titleMaxW);
+            context.drawTextWithShadow(this.textRenderer, boldTitle, textStartX, y1 + 7, COLOR_TEXT_PRIMARY);
 
-            int pillX1 = textX + this.textRenderer.getWidth(boldTitle) + 6;
-            if (pillX1 + pillW < btnX1 - 6) {
+            int pillX1 = textStartX + this.textRenderer.getWidth(boldTitle) + 5;
+            if (pillX1 + pillW <= actionBtnX - 6) {
                 int pillBg = (0x33 << 24) | (sourceColor & 0x00FFFFFF);
                 int pillBorder = (0xCC << 24) | (sourceColor & 0x00FFFFFF);
                 drawRoundedPanel(context, pillX1, y1 + 5, pillX1 + pillW, y1 + 17, pillBg, pillBorder);
-                context.drawTextWithShadow(this.textRenderer, sourceText, pillX1 + 5, y1 + 7, sourceColor);
+                context.drawTextWithShadow(this.textRenderer, sourceText, pillX1 + 4, y1 + 7, sourceColor);
             }
 
-            int metaMaxW = Math.max(60, btnX1 - textX - 10);
-            String metaLine = "by " + entry.getAuthor() + "  \u2022  " + entry.getFormattedDownloads() + " downloads";
+            String metaLine = "by " + entry.getAuthor() + "  \u2022  " + entry.getFormattedDownloads() + (compact ? " DL" : " downloads");
             context.drawTextWithShadow(
                     this.textRenderer,
-                    this.textRenderer.trimToWidth(metaLine, metaMaxW),
-                    textX, y1 + 20, 0xFFCBD5E1
+                    trimWithEllipsis(metaLine, maxTextW),
+                    textStartX, y1 + 20, 0xFFCBD5E1
             );
 
-            String descLine = this.textRenderer.trimToWidth(entry.getDescription(), metaMaxW);
-            context.drawTextWithShadow(this.textRenderer, descLine, textX, y1 + 33, COLOR_TEXT_SECONDARY);
+            String descLine = trimWithEllipsis(entry.getDescription(), maxTextW);
+            context.drawTextWithShadow(this.textRenderer, descLine, textStartX, y1 + 33, COLOR_TEXT_SECONDARY);
 
             boolean installing = installer.isInstalling(entry);
             boolean installed = !installing && installer.isLikelyInstalled(entry);
-            boolean btnHover = !isDraggingList && mouseX >= btnX1 && mouseX <= btnX2
+            boolean btnHover = !isDraggingList && mouseX >= actionBtnX && mouseX <= btnX2
                     && mouseY >= Math.max(listTop, btnY1) && mouseY <= Math.min(listBottom, btnY2);
 
             if (installing) {
-                drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, 0xFF0F172A, COLOR_CYAN);
+                drawRoundedPanel(context, actionBtnX, btnY1, btnX2, btnY2, 0xFF0F172A, COLOR_CYAN);
                 float prog = Math.max(0.08f, Math.min(1.0f, installer.getProgress()));
-                int fillW = Math.round((btnW - 2) * prog);
-                drawHorizontalGradient(context, btnX1 + 1, btnY1 + 1, btnX1 + 1 + fillW, btnY2 - 1, COLOR_CYAN, COLOR_EMERALD);
+                int fillW = Math.round((actionBtnW - 2) * prog);
+                drawHorizontalGradient(context, actionBtnX + 1, btnY1 + 1, actionBtnX + 1 + fillW, btnY2 - 1, COLOR_CYAN, COLOR_EMERALD);
                 int pct = Math.round(installer.getProgress() * 100.0f);
                 String progLabel = pct > 0 ? (pct + "%") : "Deps...";
                 int lw = this.textRenderer.getWidth(progLabel);
-                context.drawTextWithShadow(this.textRenderer, progLabel, btnX1 + (btnW - lw) / 2, btnY1 + 7, COLOR_TEXT_PRIMARY);
+                context.drawTextWithShadow(this.textRenderer, progLabel, actionBtnX + (actionBtnW - lw) / 2, btnY1 + 7, COLOR_TEXT_PRIMARY);
             } else if (installed) {
-                drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, 0xCC1E293B, COLOR_BORDER);
-                String lbl = "Installed";
+                drawRoundedPanel(context, actionBtnX, btnY1, btnX2, btnY2, 0xCC1E293B, COLOR_BORDER);
+                String lbl = trimWithEllipsis("Installed", actionBtnW - 6);
                 int lw = this.textRenderer.getWidth(lbl);
-                context.drawTextWithShadow(this.textRenderer, lbl, btnX1 + (btnW - lw) / 2, btnY1 + 7, COLOR_TEXT_SECONDARY);
+                context.drawTextWithShadow(this.textRenderer, lbl, actionBtnX + (actionBtnW - lw) / 2, btnY1 + 7, COLOR_TEXT_SECONDARY);
             } else {
                 int fill = btnHover ? COLOR_EMERALD : COLOR_EMERALD_DARK;
-                drawRoundedPanel(context, btnX1, btnY1, btnX2, btnY2, fill, btnHover ? 0xFF6EE7B7 : COLOR_EMERALD);
+                drawRoundedPanel(context, actionBtnX, btnY1, btnX2, btnY2, fill, btnHover ? 0xFF6EE7B7 : COLOR_EMERALD);
                 String lbl = "\u00A7lInstall";
                 int lw = this.textRenderer.getWidth(lbl);
-                context.drawTextWithShadow(this.textRenderer, lbl, btnX1 + (btnW - lw) / 2, btnY1 + 7, COLOR_TEXT_PRIMARY);
+                context.drawTextWithShadow(this.textRenderer, lbl, actionBtnX + (actionBtnW - lw) / 2, btnY1 + 7, COLOR_TEXT_PRIMARY);
             }
         }
         context.disableScissor();
@@ -705,16 +805,32 @@ public class ModHubScreen extends Screen {
         InstalledModsManager mgr = ModHubClient.getInstalledModsManager();
         int enabledCount = mgr.getEnabledModCount();
         int disabledCount = mgr.getDisabledModCount();
-        context.drawTextWithShadow(this.textRenderer, "\u00A7lInstalled Mods", contentX1, contentY1 + 4, COLOR_TEXT_PRIMARY);
+        String tabTitle = "\u00A7lInstalled Mods";
+        context.drawTextWithShadow(this.textRenderer, tabTitle, contentX1, contentY1 + 4, COLOR_TEXT_PRIMARY);
+
         String summaryText = disabledCount > 0
                 ? ("Enabled: " + enabledCount + " (" + disabledCount + " disabled)")
                 : ("Enabled: " + enabledCount);
-        context.drawTextWithShadow(this.textRenderer, summaryText, contentX1 + 96, contentY1 + 4, COLOR_EMERALD);
-        String folderText = this.textRenderer.trimToWidth(
-                ModHubClient.getInstalledModsManager().getModsDir().toAbsolutePath().toString(),
-                Math.max(60, contentX2 - contentX1 - 102)
-        );
-        context.drawTextWithShadow(this.textRenderer, folderText, contentX1 + 100, contentY1 + 28, COLOR_TEXT_SECONDARY);
+        int subtitleX = contentX1 + this.textRenderer.getWidth(tabTitle) + 8;
+        int maxSubtitleWidth = contentX2 - subtitleX;
+        if (maxSubtitleWidth > 30) {
+            context.drawTextWithShadow(
+                    this.textRenderer,
+                    trimWithEllipsis(summaryText, maxSubtitleWidth),
+                    subtitleX, contentY1 + 4, COLOR_EMERALD
+            );
+        }
+
+        int refreshBtnW = this.contentWidth < 310 ? 78 : 92;
+        int folderX = contentX1 + refreshBtnW + 8;
+        int maxFolderW = contentX2 - folderX;
+        if (maxFolderW > 30) {
+            String folderText = trimWithEllipsis(
+                    mgr.getModsDir().toAbsolutePath().toString(),
+                    maxFolderW
+            );
+            context.drawTextWithShadow(this.textRenderer, folderText, folderX, contentY1 + 28, COLOR_TEXT_SECONDARY);
+        }
 
         int listTop = getInstalledListTop();
         int listBottom = contentY2;
@@ -723,7 +839,7 @@ public class ModHubScreen extends Screen {
         if (installedMods.isEmpty()) {
             context.drawTextWithShadow(
                     this.textRenderer,
-                    "No .jar or .jar.disabled files found in /mods.",
+                    trimWithEllipsis("No .jar or .jar.disabled files found in /mods.", Math.max(40, contentWidth - 24)),
                     contentX1 + 14, listTop + 16, COLOR_TEXT_SECONDARY
             );
             return;
@@ -732,12 +848,16 @@ public class ModHubScreen extends Screen {
         int maxScroll = getMaxInstalledScrollOffset();
         installedScrollOffset = Math.max(0, Math.min(maxScroll, installedScrollOffset));
 
-        int rowX1 = contentX1 + 6;
-        int rowX2 = contentX2 - (maxScroll > 0 ? 14 : 6);
+        boolean compact = this.contentWidth < 310;
+        int cardX = contentX1 + 4;
+        int cardRight = Math.min(contentX2 - SCROLLBAR_RESERVE, cardX + Math.max(120, this.contentWidth - SCROLLBAR_RESERVE - 4));
+        int iconSize = compact ? 32 : 36;
+        int delW = compact ? 42 : 54;
+        int pillW = compact ? 40 : 46;
         int viewportH = Math.max(1, listBottom - listTop - 6);
         int totalContentH = installedMods.size() * INSTALLED_ROW_HEIGHT;
 
-        context.enableScissor(contentX1 + 1, listTop + 1, contentX2 - 1, listBottom - 1);
+        context.enableScissor(contentX1, listTop, contentX2, listBottom);
         for (int i = 0; i < installedMods.size(); i++) {
             int y1 = listTop + 4 + i * INSTALLED_ROW_HEIGHT - installedScrollOffset;
             int y2 = y1 + INSTALLED_ROW_HEIGHT - 5;
@@ -746,53 +866,52 @@ public class ModHubScreen extends Screen {
             }
 
             InstalledModFile mod = installedMods.get(i);
-            boolean hovered = !isDraggingList && mouseX >= rowX1 && mouseX <= rowX2
+            boolean hovered = !isDraggingList && mouseX >= cardX && mouseX <= cardRight
                     && mouseY >= Math.max(listTop, y1) && mouseY <= Math.min(listBottom, y2);
             drawRoundedPanel(
                     context,
-                    rowX1, y1, rowX2, y2,
+                    cardX, y1, cardRight, y2,
                     hovered ? COLOR_CARD_HOVER : COLOR_CARD_BG,
                     hovered ? COLOR_BORDER_HOVER : COLOR_BORDER
             );
 
-            int frameX = rowX1 + 6;
-            int frameY = y1 + (y2 - y1 - (ICON_SIZE + 4)) / 2;
-            drawRoundedPanel(context, frameX, frameY, frameX + ICON_SIZE + 4, frameY + ICON_SIZE + 4,
+            int frameX = cardX + 6;
+            int frameY = y1 + (y2 - y1 - (iconSize + 4)) / 2;
+            drawRoundedPanel(context, frameX, frameY, frameX + iconSize + 4, frameY + iconSize + 4,
                     COLOR_ICON_WELL, mod.isEnabled() ? 0x8810B981 : COLOR_BORDER);
 
             Identifier localIcon = ModIconCache.getOrLoadLocalJarIcon(mod);
-            renderIconOrMonogram(context, localIcon, mod.getDisplayName(), frameX + 2, frameY + 2, ICON_SIZE);
+            renderIconOrMonogram(context, localIcon, mod.getDisplayName(), frameX + 2, frameY + 2, iconSize);
 
-            int delW = 54;
             int delH = 20;
-            int delX2 = rowX2 - 8;
+            int delX2 = cardRight - 6;
             int delX1 = delX2 - delW;
             int delY1 = y1 + (y2 - y1 - delH) / 2;
             int delY2 = delY1 + delH;
 
-            int pillW = 46;
             int pillH = 18;
-            int pillX2 = delX1 - 8;
+            int pillX2 = delX1 - 6;
             int pillX1 = pillX2 - pillW;
             int pillY1 = y1 + (y2 - y1 - pillH) / 2;
             int pillY2 = pillY1 + pillH;
 
-            int textX = frameX + ICON_SIZE + 12;
-            int textMaxW = Math.max(60, pillX1 - textX - 10);
+            int textStartX = cardX + 8 + iconSize + 8;
+            int maxTextW = Math.max(40, pillX1 - textStartX - 8);
 
-            String title = "\u00A7l" + mod.getDisplayName() + (mod.getVersion().isEmpty() ? "" : "\u00A7r  v" + mod.getVersion());
+            String rawTitle = mod.getDisplayName() + (mod.getVersion().isEmpty() ? "" : "  v" + mod.getVersion());
+            String title = "\u00A7l" + trimWithEllipsis(rawTitle, maxTextW);
             context.drawTextWithShadow(
                     this.textRenderer,
-                    this.textRenderer.trimToWidth(title, textMaxW),
-                    textX, y1 + 10,
+                    title,
+                    textStartX, y1 + 10,
                     mod.isEnabled() ? COLOR_TEXT_PRIMARY : COLOR_TEXT_SECONDARY
             );
 
             String sub = mod.getFileName() + "  \u2022  " + mod.getFormattedSize();
             context.drawTextWithShadow(
                     this.textRenderer,
-                    this.textRenderer.trimToWidth(sub, textMaxW),
-                    textX, y1 + 26, COLOR_TEXT_SECONDARY
+                    trimWithEllipsis(sub, maxTextW),
+                    textStartX, y1 + 26, COLOR_TEXT_SECONDARY
             );
 
             String toggleKey = getToggleKey(mod);
@@ -810,7 +929,7 @@ public class ModHubScreen extends Screen {
             drawRoundedPanel(context, pillX1, pillY1, pillX2, pillY2, trackColor, pillHover ? COLOR_BORDER_HOVER : COLOR_BORDER);
 
             String stateTxt = mod.isEnabled() ? "ON" : "OFF";
-            int stateX = mod.isEnabled() ? (pillX1 + 5) : (pillX2 - this.textRenderer.getWidth(stateTxt) - 5);
+            int stateX = mod.isEnabled() ? (pillX1 + 4) : (pillX2 - this.textRenderer.getWidth(stateTxt) - 4);
             context.drawTextWithShadow(this.textRenderer, stateTxt, stateX, pillY1 + 5, COLOR_TEXT_PRIMARY);
 
             int knobSize = pillH - 4;
@@ -826,7 +945,7 @@ public class ModHubScreen extends Screen {
                     delHover ? COLOR_CRIMSON : 0xCC7F1D1D,
                     delHover ? 0xFFFCA5A5 : 0xAAEF4444
             );
-            String delLabel = "Delete";
+            String delLabel = compact ? "Del" : "Delete";
             int dlw = this.textRenderer.getWidth(delLabel);
             context.drawTextWithShadow(this.textRenderer, delLabel, delX1 + (delW - dlw) / 2, delY1 + 6, COLOR_TEXT_PRIMARY);
         }
@@ -839,39 +958,60 @@ public class ModHubScreen extends Screen {
     }
 
     private void renderSettingsTab(DrawContext context) {
-        context.drawTextWithShadow(this.textRenderer, "\u00A7lSettings & API", contentX1, contentY1 + 4, COLOR_TEXT_PRIMARY);
-        context.drawTextWithShadow(this.textRenderer, "Saved in config/modhub.json", contentX1 + 98, contentY1 + 4, COLOR_TEXT_SECONDARY);
+        String tabTitle = "\u00A7lSettings & API";
+        context.drawTextWithShadow(this.textRenderer, tabTitle, contentX1, contentY1 + 4, COLOR_TEXT_PRIMARY);
+        int subtitleX = contentX1 + this.textRenderer.getWidth(tabTitle) + 8;
+        int maxSubtitleWidth = contentX2 - subtitleX;
+        if (maxSubtitleWidth > 30) {
+            context.drawTextWithShadow(
+                    this.textRenderer,
+                    trimWithEllipsis("Saved in config/modhub.json", maxSubtitleWidth),
+                    subtitleX, contentY1 + 4, COLOR_TEXT_SECONDARY
+            );
+        }
 
         int cardTop = contentY1 + 24;
         drawRoundedPanel(context, contentX1, cardTop, contentX2, contentY2, COLOR_CARD_BG, COLOR_BORDER);
 
-        int innerX = contentX1 + 12;
-        context.drawTextWithShadow(this.textRenderer, "CurseForge Core API v1 Key:", innerX, contentY1 + 38, COLOR_TEXT_PRIMARY);
+        int innerX = contentX1 + 10;
+        int maxW = Math.max(60, this.contentWidth - 20);
         context.drawTextWithShadow(
                 this.textRenderer,
-                "Leave blank to browse Modrinth cleanly. Get a free key at console.curseforge.com.",
+                trimWithEllipsis("CurseForge Core API v1 Key:", maxW),
+                innerX, contentY1 + 38, COLOR_TEXT_PRIMARY
+        );
+        context.drawTextWithShadow(
+                this.textRenderer,
+                trimWithEllipsis("Leave blank to browse Modrinth cleanly. Get a free key at console.curseforge.com.", maxW),
                 innerX, contentY1 + 80, COLOR_TEXT_SECONDARY
         );
 
         int infoY = contentY1 + 136;
-        int maxW = Math.max(60, contentX2 - contentX1 - 24);
-        context.drawTextWithShadow(
-                this.textRenderer,
-                this.textRenderer.trimToWidth("Mods Folder: " + ModHubClient.getInstalledModsManager().getModsDir().toAbsolutePath(), maxW),
-                innerX, infoY, COLOR_TEXT_SECONDARY
-        );
-        context.drawTextWithShadow(
-                this.textRenderer,
-                this.textRenderer.trimToWidth("Config File: " + ModHubConfig.getConfigPath().toAbsolutePath(), maxW),
-                innerX, infoY + 14, COLOR_TEXT_SECONDARY
-        );
-        if (!settingsFeedback.isEmpty()) {
-            context.drawTextWithShadow(this.textRenderer, settingsFeedback, innerX, infoY + 34, COLOR_EMERALD);
+        if (infoY + 12 <= contentY2 - 6) {
+            context.drawTextWithShadow(
+                    this.textRenderer,
+                    trimWithEllipsis("Mods Folder: " + ModHubClient.getInstalledModsManager().getModsDir().toAbsolutePath(), maxW),
+                    innerX, infoY, COLOR_TEXT_SECONDARY
+            );
+        }
+        if (infoY + 26 <= contentY2 - 6) {
+            context.drawTextWithShadow(
+                    this.textRenderer,
+                    trimWithEllipsis("Config File: " + ModHubConfig.getConfigPath().toAbsolutePath(), maxW),
+                    innerX, infoY + 14, COLOR_TEXT_SECONDARY
+            );
+        }
+        if (!settingsFeedback.isEmpty() && infoY + 44 <= contentY2 - 4) {
+            context.drawTextWithShadow(
+                    this.textRenderer,
+                    trimWithEllipsis(settingsFeedback, maxW),
+                    innerX, infoY + 32, COLOR_EMERALD
+            );
         }
     }
 
     private void renderFooter(DrawContext context) {
-        int footerX1 = shellX1 + SIDEBAR_WIDTH + 1;
+        int footerX1 = this.sidebarWidth + 1;
         int footerX2 = shellX2 - 1;
         int footerTop = this.footerY - 5;
         int footerBottom = shellY2 - 1;
@@ -900,9 +1040,24 @@ public class ModHubScreen extends Screen {
         int statusMaxW = Math.max(60, footerX2 - footerX1 - 20);
         context.drawTextWithShadow(
                 this.textRenderer,
-                this.textRenderer.trimToWidth(status, statusMaxW),
+                trimWithEllipsis(status, statusMaxW),
                 footerX1 + 10, this.footerY, textColor
         );
+    }
+
+    private String trimWithEllipsis(String text, int maxWidth) {
+        if (text == null || text.isEmpty() || maxWidth <= 0) {
+            return "";
+        }
+        if (this.textRenderer.getWidth(text) <= maxWidth) {
+            return text;
+        }
+        int ellipsisW = this.textRenderer.getWidth("...");
+        if (maxWidth <= ellipsisW) {
+            return this.textRenderer.trimToWidth(text, maxWidth);
+        }
+        String trimmed = this.textRenderer.trimToWidth(text, maxWidth - ellipsisW).trim();
+        return trimmed + "...";
     }
 
     private static String formatCompactCount(int count) {
@@ -1130,7 +1285,7 @@ public class ModHubScreen extends Screen {
     private boolean handleSidebarClick(double mouseX, double mouseY) {
         int sbX1 = shellX1 + 1;
         int sbY1 = shellY1 + 4;
-        int sbX2 = shellX1 + SIDEBAR_WIDTH;
+        int sbX2 = this.sidebarWidth;
         int sbY2 = shellY2 - 1;
 
         if (mouseX < sbX1 || mouseX > sbX2 || mouseY < sbY1 || mouseY > sbY2) {
@@ -1141,7 +1296,7 @@ public class ModHubScreen extends Screen {
         int tabH = 28;
         int tabGap = 6;
 
-        if (mouseX >= sbX1 + 8 && mouseX <= sbX2 - 8) {
+        if (mouseX >= sbX1 + 6 && mouseX <= sbX2 - 6) {
             if (mouseY >= tabStartY && mouseY <= tabStartY + tabH) {
                 switchTab(Tab.BROWSE);
                 return true;
@@ -1158,8 +1313,8 @@ public class ModHubScreen extends Screen {
             }
         }
 
-        int btnX1 = sbX1 + 10;
-        int btnX2 = sbX2 - 10;
+        int btnX1 = sbX1 + 6;
+        int btnX2 = sbX2 - 6;
         int btnY2 = sbY2 - 10;
         int btnY1 = btnY2 - 28;
         if (mouseX >= btnX1 && mouseX <= btnX2 && mouseY >= btnY1 && mouseY <= btnY2) {
@@ -1181,8 +1336,11 @@ public class ModHubScreen extends Screen {
             return false;
         }
 
-        int maxScroll = getMaxBrowseScrollOffset();
-        int rowX2 = contentX2 - (maxScroll > 0 ? 14 : 6);
+        boolean compact = this.contentWidth < 310;
+        int cardX = contentX1 + 4;
+        int cardRight = Math.min(contentX2 - SCROLLBAR_RESERVE, cardX + Math.max(120, this.contentWidth - SCROLLBAR_RESERVE - 4));
+        int actionBtnW = compact ? 60 : 76;
+        int actionBtnH = 22;
         ModInstaller installer = ModHubClient.getModInstaller();
 
         for (int i = 0; i < browseResults.size(); i++) {
@@ -1192,14 +1350,12 @@ public class ModHubScreen extends Screen {
                 continue;
             }
 
-            int btnW = 78;
-            int btnH = 22;
-            int btnX1 = rowX2 - btnW - 8;
-            int btnY1 = y1 + (y2 - y1 - btnH) / 2;
-            int btnX2 = btnX1 + btnW;
-            int btnY2 = btnY1 + btnH;
+            int actionBtnX = cardRight - actionBtnW - 6;
+            int btnY1 = y1 + (y2 - y1 - actionBtnH) / 2;
+            int btnX2 = actionBtnX + actionBtnW;
+            int btnY2 = btnY1 + actionBtnH;
 
-            if (mouseX >= btnX1 && mouseX <= btnX2 && mouseY >= btnY1 && mouseY <= btnY2) {
+            if (mouseX >= actionBtnX && mouseX <= btnX2 && mouseY >= btnY1 && mouseY <= btnY2) {
                 ModEntry entry = browseResults.get(i);
                 if (!installer.isInstalling(entry)) {
                     installer.installModAsync(entry).thenRun(() -> {
@@ -1225,8 +1381,11 @@ public class ModHubScreen extends Screen {
             return false;
         }
 
-        int maxScroll = getMaxInstalledScrollOffset();
-        int rowX2 = contentX2 - (maxScroll > 0 ? 14 : 6);
+        boolean compact = this.contentWidth < 310;
+        int cardX = contentX1 + 4;
+        int cardRight = Math.min(contentX2 - SCROLLBAR_RESERVE, cardX + Math.max(120, this.contentWidth - SCROLLBAR_RESERVE - 4));
+        int delW = compact ? 42 : 54;
+        int pillW = compact ? 40 : 46;
         InstalledModsManager manager = ModHubClient.getInstalledModsManager();
 
         for (int i = 0; i < installedMods.size(); i++) {
@@ -1236,16 +1395,14 @@ public class ModHubScreen extends Screen {
                 continue;
             }
 
-            int delW = 54;
             int delH = 20;
-            int delX2 = rowX2 - 8;
+            int delX2 = cardRight - 6;
             int delX1 = delX2 - delW;
             int delY1 = y1 + (y2 - y1 - delH) / 2;
             int delY2 = delY1 + delH;
 
-            int pillW = 46;
             int pillH = 18;
-            int pillX2 = delX1 - 8;
+            int pillX2 = delX1 - 6;
             int pillX1 = pillX2 - pillW;
             int pillY1 = y1 + (y2 - y1 - pillH) / 2;
             int pillY2 = pillY1 + pillH;
